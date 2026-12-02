@@ -1384,8 +1384,9 @@ stage-1/5/25 evidence gates, and emergency disable procedure are documented in
 
 ## Board Quarantine Recovery
 
-The host sampler refreshes the quarantine and phantom-posting counts at most
-once every 15 minutes using the existing partial active-posting index by board.
+The host sampler refreshes the counts of quarantined and terminal boards
+with active postings at most once every 15 minutes. It checks for one
+active posting per board using the existing partial index.
 `jobseek_crawler_board_integrity_snapshot_unixtime` records the age of the
 cached counts. A failed refresh reports through the `postgresql-board-integrity`
 probe without clearing database readiness or republishing stale counts. Core
@@ -1401,10 +1402,10 @@ The PostgreSQL host sampler exports the durable cohort:
 
 - `jobseek_crawler_quarantined_boards`
 - `jobseek_crawler_quarantine_oldest_seconds`
-- `jobseek_crawler_quarantine_active_postings`
+- `jobseek_crawler_quarantine_boards_with_active_postings`
 - `jobseek_crawler_board_recoveries_total`
 
-The active-posting count measures the cohort preserved during recovery.
+The board count measures the cohort preserved during recovery.
 The stale-quarantine and stalled-recovery alerts track this cohort, and the
 phantom-active alert covers disabled and confirmed-gone boards.
 
@@ -1479,11 +1480,8 @@ Each tombstone advances `updated_at` so the normal local PostgreSQL-to-Typesense
 exporter publishes it. Follow normal reconciliation to verify the index
 caught up and the scheduled refresh updated derived counts.
 
-The PostgreSQL host sampler checks the invariant every minute:
-
-- `jobseek_crawler_phantom_active_boards`
-- `jobseek_crawler_phantom_active_postings`
-- `jobseek_crawler_phantom_active_oldest_seconds`
+The PostgreSQL host sampler publishes `jobseek_crawler_phantom_active_boards`.
+Use the read-only maintenance inspection for exact posting counts before a repair.
 
 `CrawlerPhantomActivePostings` fires after 15 minutes of nonzero drift. After
 a repair, require the inspected cohort count to be zero, wait for the exporter

@@ -1000,18 +1000,20 @@ WHERE table_schema = 'public'
   );
 """.strip()
 
+# Limit each posting lookup to the first match in the active-board index.
 BOARD_QUARANTINE_STATS_SQL = """
 SELECT
   count(*) FILTER (WHERE jb.board_status = 'quarantined'),
   COALESCE(max(extract(epoch FROM now() - jb.quarantined_at))
     FILTER (WHERE jb.board_status = 'quarantined'), 0),
-  (SELECT COALESCE(sum(postings.active_count), 0)
+  (SELECT count(*)
    FROM job_board owner
    CROSS JOIN LATERAL (
-     SELECT count(*) AS active_count
+     SELECT 1
      FROM job_posting jp
      WHERE jp.board_id = owner.id AND jp.is_active
-   ) postings
+     LIMIT 1
+   ) posting
    WHERE owner.board_status = 'quarantined'),
   COALESCE(sum(jb.recovery_count), 0)
 FROM job_board jb;
@@ -1048,17 +1050,14 @@ FROM job_board jb;
 """.strip()
 
 PHANTOM_ACTIVE_STATS_SQL = """
-SELECT
-  count(*) FILTER (WHERE postings.active_count > 0),
-  COALESCE(sum(postings.active_count), 0),
-  COALESCE(max(postings.oldest_seconds), 0)
+SELECT count(*)
 FROM job_board jb
 CROSS JOIN LATERAL (
-  SELECT count(*) AS active_count,
-         max(extract(epoch FROM now() - jp.updated_at)) AS oldest_seconds
+  SELECT 1
   FROM job_posting jp
   WHERE jp.board_id = jb.id AND jp.is_active
-) postings
+  LIMIT 1
+) posting
 WHERE jb.board_status IN ('disabled', 'gone');
 """.strip()
 
@@ -1120,7 +1119,7 @@ def _collect_board_quarantine_metrics(lines: list[str], container: str) -> None:
     if len(fields) != 4:
         raise ProbeError("board quarantine statistics query returned an unexpected shape")
     try:
-        quarantined, oldest_seconds, active_postings, recoveries = (
+        quarantined, oldest_seconds, boards_with_postings, recoveries = (
             float(value) for value in fields
         )
     except ValueError as exc:
@@ -1129,7 +1128,7 @@ def _collect_board_quarantine_metrics(lines: list[str], container: str) -> None:
         (
             _metric("jobseek_crawler_quarantined_boards", quarantined),
             _metric("jobseek_crawler_quarantine_oldest_seconds", oldest_seconds),
-            _metric("jobseek_crawler_quarantine_active_postings", active_postings),
+            _metric("jobseek_crawler_quarantine_boards_with_active_postings", boards_with_postings),
             _metric("jobseek_crawler_board_recoveries_total", recoveries),
         )
     )
@@ -1166,29 +1165,20 @@ def _collect_board_gone_metrics(lines: list[str], container: str) -> None:
 
 
 def _collect_phantom_active_metrics(lines: list[str], container: str) -> None:
-    """Expose active postings that no terminal board can refresh."""
+    """Count terminal boards with at least one active posting."""
 
-    fields = _postgresql_query(container, PHANTOM_ACTIVE_STATS_SQL).split("\t")
-    if len(fields) != 3:
-        raise ProbeError("phantom-active statistics query returned an unexpected shape")
     try:
-        boards, postings, oldest_seconds = (float(value) for value in fields)
+        boards = int(_postgresql_query(container, PHANTOM_ACTIVE_STATS_SQL))
     except ValueError as exc:
-        raise ProbeError("phantom-active statistics query returned a non-numeric value") from exc
-    lines.extend(
-        (
-            _metric("jobseek_crawler_phantom_active_boards", boards),
-            _metric("jobseek_crawler_phantom_active_postings", postings),
-            _metric("jobseek_crawler_phantom_active_oldest_seconds", oldest_seconds),
-        )
-    )
+        raise ProbeError("phantom-active statistics query returned an invalid count") from exc
+    lines.append(_metric("jobseek_crawler_phantom_active_boards", boards))
 
 
 def _collect_postgresql_board_integrity_metrics(
     lines: list[str], state_dir: Path, *, now: float
 ) -> None:
-    """Bound indexed posting counts independently of core readiness probes."""
-    cache = state_dir / "postgresql-board-integrity.prom"
+    """Refresh board-level results independently of core readiness probes."""
+    cache = state_dir / "postgresql-board-health.prom"
     try:
         age = now - cache.stat().st_mtime
         if 0 <= age < POSTGRES_BOARD_INTEGRITY_REFRESH_SECONDS:
@@ -1199,7 +1189,7 @@ def _collect_postgresql_board_integrity_metrics(
     except FileNotFoundError:
         pass
 
-    attempt = state_dir / "postgresql-board-integrity-attempt.json"
+    attempt = state_dir / "postgresql-board-health-attempt.json"
     last_attempt = _load_cursor(attempt, now=now).get("postgresql", 0)
     if last_attempt and now - last_attempt < POSTGRES_BOARD_INTEGRITY_REFRESH_SECONDS:
         raise ProbeError("PostgreSQL board-integrity snapshot unavailable after failed refresh")
