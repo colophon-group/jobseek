@@ -1064,12 +1064,15 @@ WHERE jb.board_status IN ('disabled', 'gone');
 
 
 def _postgresql_query(container: str, sql: str, *, timeout: int = 60) -> str:
+    statement_timeout_ms = max(1, timeout * 1000 - 5000)
     result = _run(
         [
             "docker",
             "exec",
             "--user",
             "postgres",
+            "--env",
+            f"PGOPTIONS=-c statement_timeout={statement_timeout_ms}",
             container,
             "sh",
             "-c",
@@ -1083,6 +1086,25 @@ def _postgresql_query(container: str, sql: str, *, timeout: int = 60) -> str:
         timeout=timeout,
     )
     return result.stdout.strip()
+
+
+def _wait_for_postgresql_sampler() -> None:
+    """Wait for superseded sampler reads to leave PostgreSQL before promotion."""
+    sql = """
+        SELECT count(*) FROM pg_stat_activity
+        WHERE application_name = 'jobseek:host-observability'
+          AND backend_type = 'client backend'
+          AND state = 'active'
+          AND pid <> pg_backend_pid()
+    """
+    deadline = time.monotonic() + 180
+    remaining = int(deadline - time.monotonic())
+    while remaining >= 6:
+        if _postgresql_query("postgres", sql, timeout=min(10, remaining)) == "0":
+            return
+        time.sleep(min(3, max(0, deadline - time.monotonic())))
+        remaining = int(deadline - time.monotonic())
+    raise ProbeError("previous PostgreSQL sampler queries did not finish within 180 seconds")
 
 
 def _collect_board_quarantine_metrics(lines: list[str], container: str) -> None:
@@ -1819,11 +1841,21 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--textfile", type=Path, default=DEFAULT_TEXTFILE)
     parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
     parser.add_argument("--backup-status-dir", type=Path, default=DEFAULT_BACKUP_STATUS_DIR)
+    parser.add_argument("--wait-for-postgresql-sampler", action="store_true")
     return parser
 
 
 def main() -> int:
-    args = _build_parser().parse_args()
+    parser = _build_parser()
+    args = parser.parse_args()
+    if args.wait_for_postgresql_sampler:
+        if args.role != "postgresql":
+            parser.error("--wait-for-postgresql-sampler requires --role postgresql")
+        try:
+            _wait_for_postgresql_sampler()
+        except ProbeError as exc:
+            parser.exit(1, f"PostgreSQL sampler quiescence failed: {_redact(str(exc))}\n")
+        return 0
     return (
         0
         if collect(
