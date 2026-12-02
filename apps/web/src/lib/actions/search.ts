@@ -31,9 +31,9 @@ import * as service from "@/lib/services/search";
 import { assertBoundedPublicPagination } from "@/lib/public-read-input";
 
 export async function getPostingDetail(
-  ...args: Parameters<typeof service.getPostingDetail>
+  params: Parameters<typeof service.getPostingDetail>[0],
 ): ReturnType<typeof service.getPostingDetail> {
-  return service.getPostingDetail(...args);
+  return service.getPostingDetail(params, { includeTechnologySlugs: true });
 }
 
 export async function searchJobs(

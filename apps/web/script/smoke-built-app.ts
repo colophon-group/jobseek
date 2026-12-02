@@ -389,6 +389,40 @@ async function smokeDiscoveryRoute(route: string, expectedStatus: number) {
   console.log(`smoke ok ${route} ${expectedStatus}`);
 }
 
+async function smokeNarrowLayout(browser: Browser) {
+  const page = await browser.newPage({
+    viewport: { width: 320, height: 568 },
+    reducedMotion: "reduce",
+  });
+  try {
+    await page.goto(`${baseUrl}/en/forgot-password`);
+    await page.locator("[data-service-shutdown-notice]").waitFor({ state: "visible" });
+    // Playwright checks whether the real form control can receive a pointer
+    // without dismissing the notice or submitting a password-reset request.
+    await page.getByRole("button", { name: "Send reset link" }).click({ trial: true });
+
+    await page.goto(`${baseUrl}/it/progress`);
+    await page.getByRole("heading", { level: 1 }).waitFor({ state: "visible" });
+    await page.getByRole("textbox", { name: /azienda/i }).waitFor({ state: "visible" });
+    const fitsViewport = await page.evaluate(
+      () => document.documentElement.scrollWidth === document.documentElement.clientWidth,
+    );
+    if (!fitsViewport) throw new Error("The Italian progress page overflows at 320px");
+
+    const backToTop = page.getByRole("button", { name: "Torna su" });
+    if (await backToTop.count()) throw new Error("Hidden back-to-top control is focusable");
+    await page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight }));
+    await backToTop.press("Enter");
+    const returnedToMain = await page.evaluate(
+      () => window.scrollY === 0 && document.activeElement?.id === "main-content",
+    );
+    if (!returnedToMain) throw new Error("Back to top failed to return keyboard focus");
+  } finally {
+    await page.close();
+  }
+  console.log("smoke ok 320px authentication and progress page layout");
+}
+
 async function smokeDiscoveryRedirect(route: string, location: string) {
   const response = await fetch(`${baseUrl}${route}`, { redirect: "manual" });
   if (response.status !== 308) {
@@ -519,6 +553,7 @@ async function main() {
       browser, "/en/explore?loc=india&salcur=EUR", 1, true,
     );
     await smokeSpaExploreNavigation(browser);
+    await smokeNarrowLayout(browser);
     for (const route of routes) {
       await smoke(browser, route);
     }

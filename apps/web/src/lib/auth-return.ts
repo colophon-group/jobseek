@@ -8,7 +8,7 @@ export function normalizeAuthReturnPath(value: string | null | undefined): strin
 
   try {
     const url = new URL(value, "https://jseek.invalid");
-    if (url.origin !== "https://jseek.invalid") return null;
+    if (url.origin !== "https://jseek.invalid" || url.pathname.startsWith("//")) return null;
     return `${url.pathname}${url.search}${url.hash}`;
   } catch {
     return null;
@@ -19,6 +19,16 @@ export function withAuthReturnPath(authPath: string, returnPath: string | null):
   if (!returnPath) return authPath;
   const params = new URLSearchParams({ next: returnPath });
   return `${authPath}?${params.toString()}`;
+}
+
+/** Keep the verified-email UI in control of the final, same-origin navigation. */
+export function buildVerificationEmailUrl(base: string, locale: string, token: string, betterAuthUrl: string): string {
+  const url = new URL(`/${locale}/verify-email`, base);
+  const callback = new URL(betterAuthUrl).searchParams.get("callbackURL");
+  const returnPath = normalizeAuthReturnPath(callback);
+  url.searchParams.set("token", token);
+  if (returnPath && returnPath !== "/") url.searchParams.set("next", returnPath);
+  return url.toString();
 }
 
 /** Keep the requested surface while honoring the user's stored UI locale. */

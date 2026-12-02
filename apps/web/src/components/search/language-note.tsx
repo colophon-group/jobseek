@@ -42,7 +42,7 @@ export function LanguageNote({
     <Link
       href={settingsHref}
       prefetch={false}
-      className="text-primary hover:underline"
+      className="text-primary underline underline-offset-2"
       aria-label={changeLabel}
     >
       <Trans id="search.languageNote.change" comment="Link to change language settings">

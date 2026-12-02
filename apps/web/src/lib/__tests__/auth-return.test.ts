@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildVerificationEmailUrl,
   localizeAuthReturnPath,
   normalizeAuthReturnPath,
   withAuthReturnPath,
@@ -28,5 +29,21 @@ describe("auth return paths", () => {
       "/de/company/acme?show=1",
     );
     expect(localizeAuthReturnPath("/company/acme", "de")).toBe("/company/acme");
+  });
+
+  it("carries a relative Better Auth callback into the localized verification link", () => {
+    const authUrl = new URL("https://jseek.co/api/auth/verify-email");
+    authUrl.searchParams.set("callbackURL", "/fr/settings/billing?plan=pro#payment");
+    const link = new URL(buildVerificationEmailUrl("https://jseek.co", "fr", "verification-token", authUrl.href));
+    expect(link.pathname).toBe("/fr/verify-email");
+    expect(link.searchParams.get("token")).toBe("verification-token");
+    expect(link.searchParams.get("next")).toBe("/fr/settings/billing?plan=pro#payment");
+  });
+
+  it.each(["/", "https://example.com"])("omits a verification callback of %s", (callback) => {
+    const authUrl = new URL("https://jseek.co/api/auth/verify-email");
+    authUrl.searchParams.set("callbackURL", callback);
+    const link = new URL(buildVerificationEmailUrl("https://jseek.co", "en", "verification-token", authUrl.href));
+    expect(link.searchParams.has("next")).toBe(false);
   });
 });

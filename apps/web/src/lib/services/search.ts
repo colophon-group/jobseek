@@ -11,7 +11,7 @@ import { getSessionUserId } from "@/lib/sessionCache";
 import { ANON_MAX_COMPANIES, ANON_MAX_CARD_POSTINGS } from "@/lib/search/constants";
 import { canonicalStringCompare } from "@/lib/sort";
 import { normalizeHistogramFilters, type NormalizedHistogramFilters } from "@/lib/search/histogram-filters";
-import { fetchIndexedPostingDetail } from "@/lib/search/typesense-posting-detail";
+import { fetchIndexedPostingDetail, type IndexedPostingDetail } from "@/lib/search/typesense-posting-detail";
 
 // ── Posting detail ──────────────────────────────────────────────────
 
@@ -19,11 +19,11 @@ export interface PostingDetail {
   id: string;
   title: string | null;
   company: { id: string; name: string; slug: string; logo: string | null; icon: string | null };
-  locations: { id: number; name: string; type: string; geoType?: string; parentName?: string }[];
+  locations: IndexedPostingDetail["locations"];
   employmentType: string | null;
   experienceMin: number | null;
   experienceMax: number | null;
-  technologies: { id: number; name: string }[];
+  technologies: IndexedPostingDetail["technologies"];
   salaryMin: number | null;
   salaryMax: number | null;
   salaryCurrency: string | null;
@@ -37,28 +37,29 @@ export interface PostingDetail {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export async function getPostingDetail(params: {
-  postingId: string;
-  locale: string;
-}): Promise<PostingDetail | null> {
+export async function getPostingDetail(
+  params: { postingId: string; locale: string },
+  { includeTechnologySlugs = false }: { includeTechnologySlugs?: boolean } = {},
+): Promise<PostingDetail | null> {
   const { postingId, locale } = params;
   if (!UUID_RE.test(postingId)) return null;
-  return _fetchPostingDetail(postingId, locale);
+  return _fetchPostingDetail(postingId, locale, includeTechnologySlugs);
 }
 
 // Per-region in-memory `'use cache'` (cacheLife({ revalidate: 300 })).
 // Build ID is part of the key, so each deploy re-fetches. Migrated from
 // Redis-backed `cached(..., { ttl: 300 })` in #2884 (bucket 5). Args
-// `(postingId, locale)` derive the cache key automatically; no manual
+// `(postingId, locale, includeTechnologySlugs)` derive the cache key automatically; no manual
 // key construction. `firstSeenAt` is converted to ISO string before the
 // return, so the cached value is fully serializable (no `Date`).
 async function _fetchPostingDetail(
   postingId: string,
   locale: string,
+  includeTechnologySlugs: boolean,
 ): Promise<PostingDetail | null> {
   "use cache";
   cacheLife({ revalidate: CACHE_TTL_MEDIUM });
-  const posting = await fetchIndexedPostingDetail(postingId, locale);
+  const posting = await fetchIndexedPostingDetail(postingId, locale, { includeTechnologySlugs });
   if (!posting) return null;
 
   // Build R2 description URL for client-side fetch

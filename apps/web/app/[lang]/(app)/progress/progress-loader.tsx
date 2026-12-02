@@ -28,20 +28,20 @@ export function ProgressLoader({
         </Trans>
       </p>
 
-      <div className="mt-10 flex gap-6">
-        <div className="flex flex-col items-center rounded-md border border-divider bg-surface px-8 py-6">
+      <div className="mt-10 grid w-full max-w-md grid-cols-2 gap-3 sm:w-auto sm:max-w-none sm:gap-6">
+        <div className="flex min-w-0 flex-col items-center rounded-md border border-divider bg-surface px-2 py-6 sm:px-8">
           <Building2 className="mb-2 h-6 w-6 text-muted" />
           <span className="text-3xl font-bold">{stats ? stats.companyCount.toLocaleString(locale) : "—"}</span>
-          <span className="mt-1 text-sm text-muted">
+          <span className="mt-1 max-w-full break-words text-sm text-muted">
             <Trans id="app.home.stats.companies" comment="Label for the company counter on the app home page">
               Companies Tracked
             </Trans>
           </span>
         </div>
-        <div className="flex flex-col items-center rounded-md border border-divider bg-surface px-8 py-6">
+        <div className="flex min-w-0 flex-col items-center rounded-md border border-divider bg-surface px-2 py-6 sm:px-8">
           <Briefcase className="mb-2 h-6 w-6 text-muted" />
           <span className="text-3xl font-bold">{stats ? stats.jobPostingCount.toLocaleString(locale) : "—"}</span>
-          <span className="mt-1 text-sm text-muted">
+          <span className="mt-1 max-w-full break-words text-sm text-muted">
             <Trans id="app.home.stats.jobPostings" comment="Label for the job postings counter on the app home page">
               Job Postings
             </Trans>
@@ -50,7 +50,7 @@ export function ProgressLoader({
       </div>
 
       <div className="mt-10">
-        <h2 className="text-xl font-semibold">
+        <h2 id="progress-request-company" className="text-xl font-semibold">
           <Trans id="app.home.request.heading" comment="Heading above the company request input on the app home page">
             Which company should we track?
           </Trans>
@@ -61,14 +61,14 @@ export function ProgressLoader({
           </Trans>
         </p>
 
-        <CompanyRequestForm locale={lang} />
+        <CompanyRequestForm locale={lang} labelId="progress-request-company" />
       </div>
 
       <a
         href={siteConfig.social.linkedin.href}
         target="_blank"
         rel="noopener noreferrer"
-        className="mt-10 inline-flex items-center justify-center whitespace-nowrap rounded-full font-semibold border border-primary bg-primary text-primary-contrast transition-opacity hover:opacity-90 px-5 py-2"
+        className="mt-10 inline-flex max-w-full items-center justify-center rounded-full font-semibold border border-primary bg-primary text-primary-contrast transition-opacity hover:opacity-90 px-5 py-2"
       >
         <Trans id="app.home.followLinkedIn" comment="Link to follow Job Seek on LinkedIn">
           Follow us on LinkedIn

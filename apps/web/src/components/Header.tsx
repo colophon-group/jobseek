@@ -18,7 +18,7 @@ type HeaderProps = {
 };
 
 const navLinkClass =
-  "whitespace-nowrap text-sm font-medium px-3 py-1 transition-colors hover:text-muted";
+  "whitespace-nowrap text-sm font-medium px-1.5 py-1 transition-colors hover:text-muted xl:px-3";
 
 export function Header({ onOpenMobileAction }: HeaderProps) {
   const { t } = useLingui();
@@ -57,7 +57,7 @@ export function Header({ onOpenMobileAction }: HeaderProps) {
             Static pages (about, faq, etc.) are cheap CDN hits but still count
             toward Vercel's edge request quota. Dynamic pages (/explore, /sign-in)
             would trigger full SSR with DB queries on prefetch. */}
-        <nav className="hidden items-center gap-5 lg:flex">
+        <nav className="hidden items-center gap-2 lg:flex xl:gap-5">
           <Link href={lp(siteConfig.nav.about.href)} prefetch={false} onClick={() => scrollToTopOnNav(siteConfig.nav.about.href)} className={navLinkClass} aria-current={ariaCurrent(lp(siteConfig.nav.about.href))}>
             <Trans id="common.nav.about" comment="Nav link: About">About</Trans>
           </Link>

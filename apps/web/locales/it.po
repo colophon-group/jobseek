@@ -4226,6 +4226,12 @@ msgstr "Accedi e riprova."
 msgid "settings.account.loginRequired"
 msgstr "Effettua l'accesso per gestire le impostazioni del tuo account."
 
+#. Message when user must log in to manage email settings
+#. js-lingui-explicit-id
+#: src/components/settings/account/LoginPrompt.tsx
+msgid "settings.email.loginRequired"
+msgstr "Effettua l'accesso per gestire le impostazioni delle email."
+
 #. Posting not found message
 #. js-lingui-explicit-id
 #: src/components/search/job-detail-dialog.tsx

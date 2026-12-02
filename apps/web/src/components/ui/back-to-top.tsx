@@ -17,16 +17,24 @@ export function BackToTop() {
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
 
+  function handleBackToTop() {
+    document.getElementById("main-content")?.focus({ preventScroll: true });
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    window.scrollTo({ top: 0, behavior: reduceMotion ? "instant" : "smooth" });
+  }
+
   return (
     <div
-      className={`fixed top-16 left-1/2 z-40 -translate-x-1/2 transition-all duration-300 ${visible ? "opacity-100 translate-y-0" : "opacity-0 -translate-y-2 pointer-events-none"}`}
+      inert={!visible}
+      aria-hidden={visible ? undefined : true}
+      className={`fixed top-16 left-1/2 z-40 -translate-x-1/2 motion-safe:transition-all motion-safe:duration-300 ${visible ? "opacity-100 translate-y-0" : "opacity-0 -translate-y-2 pointer-events-none"}`}
     >
       <Tooltip.Provider delayDuration={0} skipDelayDuration={300}>
         <Tooltip.Root>
           <Tooltip.Trigger asChild>
             <button
               type="button"
-              onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+              onClick={handleBackToTop}
               aria-label={t({
                 id: "common.backToTop",
                 comment: "Tooltip for back to top button",

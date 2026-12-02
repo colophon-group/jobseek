@@ -259,3 +259,16 @@ export function fetchTechnologyDocuments(
     abortSignal,
   );
 }
+
+export async function fetchTechnologyFilterSlugs(ids: number[]): Promise<Map<number, string>> {
+  const unique = [...new Set(ids)].filter(Number.isInteger);
+  const pages = await Promise.all(chunks(unique, FILTER_BATCH_SIZE).map((batch) =>
+    searchAll<Pick<TypesenseTechnologyDocument, "technology_id" | "slug">>("technology", {
+      q: "*",
+      query_by: "name",
+      filter_by: `technology_id:[${batch.join(",")}]`,
+      include_fields: "technology_id,slug",
+    }),
+  ));
+  return new Map(pages.flat().map(({ technology_id, slug }) => [technology_id, slug]));
+}
