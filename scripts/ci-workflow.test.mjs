@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -1726,7 +1727,65 @@ test("removed-board repair requires a digest-bound inspect task on the active re
   assert.match(workflow, /flock -w 7200 9[\s\S]*Live crawler revision does not match the requested deployment[\s\S]*DATA_FILES_SHA256/);
   assert.match(workflow, /boards\.csv,dst=\/run\/jobseek-boards\.csv,readonly/);
   assert.match(workflow, /removed-board-postings[\s\S]*required_env=\(LOCAL_DATABASE_URL\)/);
+  assert.match(workflow, /verify_removed_board_release "\$release" "\$active_revision" "\$image"[\s\S]*runtime_env_source="\$release\/environment\.env"[\s\S]*required_env=\(LOCAL_DATABASE_URL\)[\s\S]*read_exact_env "\$key" "\$runtime_env_source"/);
   assert.match(workflow, /operation_budget=120[\s\S]*--sweep-removed-board-postings[\s\S]*repair-removed-board-postings[\s\S]*operation_command\+=\("\$REMOVED_BOARD_PLAN_SHA"\)/);
+});
+
+test("removed-board maintenance rejects a mixed generation and supports data-only revisions", (t) => {
+  const workflow = crawlerScheduledMaintenanceWorkflow;
+  const exactEnv = workflow.match(/^ {12}read_exact_env\(\) \{[\s\S]*?^ {12}\}/m)?.[0];
+  const verifyRelease = workflow.match(/^ {12}verify_removed_board_release\(\) \{[\s\S]*?^ {12}\}/m)?.[0];
+  assert.ok(exactEnv && verifyRelease);
+
+  const release = mkdtempSync(join(tmpdir(), "removed-board-release-"));
+  t.after(() => rmSync(release, { recursive: true, force: true }));
+  const revision = "a".repeat(40);
+  const dataRevision = "b".repeat(40);
+  const repository = "ghcr.io/colophon-group/jobseek-crawler";
+  const image = `${repository}@sha256:${"c".repeat(64)}`;
+  const identity = `JOBSEEK_DEPLOY_REVISION=${revision}\nCRAWLER_IMAGE_REF=${image}\n`;
+  const environment = identity + "LOCAL_DATABASE_URL=fixture-value\n";
+  const hash = (body) => createHash("sha256").update(body).digest("hex");
+  function writeRelease(env = environment, success = identity) {
+    writeFileSync(join(release, "environment.env"), env, { mode: 0o600 });
+    writeFileSync(join(release, "success.env"), success);
+    writeFileSync(join(release, "release.manifest"), [
+      "RELEASE_FORMAT_VERSION=3",
+      `ENVIRONMENT_SHA256=${hash(env)}`,
+      `SUCCESS_SHA256=${hash(success)}`,
+      `DATA_REVISION=${dataRevision}`,
+      "",
+    ].join("\n"));
+  }
+  function verify() {
+    return spawnSync("bash", [
+      "-ec",
+      `${exactEnv}\n${verifyRelease}\nverify_removed_board_release "$@"`,
+      "verify-release",
+      release,
+      revision,
+      image,
+    ], { encoding: "utf8" });
+  }
+
+  writeRelease();
+  const valid = verify();
+  assert.equal(valid.status, 0, valid.stderr);
+
+  writeFileSync(join(release, "environment.env"), environment + "ALTERED=true\n");
+  const wrongEnvironmentHash = verify();
+  assert.equal(wrongEnvironmentHash.status, 1);
+  assert.doesNotMatch(wrongEnvironmentHash.stderr, /fixture-value/);
+
+  writeRelease();
+  writeFileSync(join(release, "success.env"), identity + "ALTERED=true\n");
+  assert.equal(verify().status, 1);
+
+  writeRelease(environment, identity.replace(revision, dataRevision));
+  assert.equal(verify().status, 1);
+
+  writeRelease(environment.replace(image, `${repository}@sha256:${"d".repeat(64)}`));
+  assert.equal(verify().status, 1);
 });
 
 test("recurring crawler operations use the bounded maintenance wrapper", () => {

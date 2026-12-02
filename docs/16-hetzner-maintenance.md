@@ -1459,8 +1459,9 @@ For disabled boards with a configuration-removal receipt, use the manual
 `inspect-removed-board-postings` task in
 [`crawler-scheduled-maintenance.yml`](../.github/workflows/crawler-scheduled-maintenance.yml).
 Supply the exact running crawler revision and a UTC last-seen cutoff at least
-seven days old. It verifies the installed CSV digest and proposes at most
-1,000 active postings. A board with a recent or unknown last sighting on any
+seven days old. It verifies the installed runtime and CSV digests, reads the
+database connection details from the same release, and proposes at most 1,000
+active postings. A board with a recent or unknown last sighting on any
 active posting stays outside the repair. The dry run returns aggregate counts
 and a digest binding the release revision, CSV, cutoff, board receipts, and
 exact posting rows.
