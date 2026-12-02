@@ -229,7 +229,7 @@
   ],
   "requests": [
     {
-      "url": "https://storage.stapply.ai/jobhive/v1/manifest.json",
+      "url": "https://storage.stapply.ai/jobs/v1/manifest.json",
       "conditional": ""
     },
     {
@@ -237,15 +237,15 @@
       "conditional": ""
     },
     {
-      "url": "https://storage.stapply.ai/jobhive/v1/manifest.json",
+      "url": "https://storage.stapply.ai/jobs/v1/manifest.json",
       "conditional": "\"v1\""
     },
     {
-      "url": "https://storage.stapply.ai/jobhive/v1/manifest.json",
+      "url": "https://storage.stapply.ai/jobs/v1/manifest.json",
       "conditional": "\"v1\""
     },
     {
-      "url": "https://storage.stapply.ai/jobhive/v1/manifest.json",
+      "url": "https://storage.stapply.ai/jobs/v1/manifest.json",
       "conditional": ""
     },
     {
@@ -253,7 +253,7 @@
       "conditional": ""
     },
     {
-      "url": "https://storage.stapply.ai/jobhive/v1/manifest.json",
+      "url": "https://storage.stapply.ai/jobs/v1/manifest.json",
       "conditional": "\"v1\""
     },
     {

@@ -27,6 +27,7 @@ import structlog
 dotenv.load_dotenv(".env.local")
 dotenv.load_dotenv(".env")
 
+from src.ats_inventory.source import DEFAULT_MANIFEST_URL  # noqa: E402
 from src.config import settings  # noqa: E402
 from src.db import (  # noqa: E402
     close_all_pools,
@@ -202,8 +203,8 @@ def parse_args() -> argparse.Namespace:
     )
     ats_inventory_p.add_argument(
         "--manifest-url",
-        default="https://storage.stapply.ai/jobhive/v1/manifest.json",
-        help="Published v2 manifest URL (restricted to storage.stapply.ai/jobhive/v1/)",
+        default=DEFAULT_MANIFEST_URL,
+        help="Published v2 manifest URL on storage.stapply.ai under /jobs/v1/ or /jobhive/v1/",
     )
     ats_inventory_p.add_argument(
         "--support-issues",

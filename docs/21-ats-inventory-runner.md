@@ -8,10 +8,11 @@ Jobseek-owned monitor and scraper.
 ## Source boundary
 
 `crawler ats-inventory` fetches
-`https://storage.stapply.ai/jobhive/v1/manifest.json` and the manifest's
+`https://storage.stapply.ai/jobs/v1/manifest.json` and the manifest's
 aggregate `companies.csv` artifact (`ats,name,slug,url`). Artifact URLs and
-redirect destinations must remain HTTPS URLs below
-`storage.stapply.ai/jobhive/v1/`.
+redirect destinations must remain HTTPS URLs on `storage.stapply.ai` below
+`/jobs/v1/` or the deprecated `/jobhive/v1/` namespace, which also keeps
+previously validated snapshots readable.
 
 The cache contains:
 
