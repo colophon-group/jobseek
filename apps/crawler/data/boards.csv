@@ -4452,6 +4452,8 @@ lifepoint-health,lifepoint-health-provider-careers,https://providercareers.lifep
 lifestance-health,lifestance-health-careers,https://jobs.lever.co/lifestance,lever,,skip,
 lifestance-health,lifestance-health-workday,https://lifestance.wd5.myworkdayjobs.com/Careers,workday,"{""company"": ""lifestance"", ""wd_instance"": ""wd5"", ""site"": ""Careers""}",workday,
 lifetime,lifetime-careers,https://lifetime.wd1.myworkdayjobs.com/lifetime,workday,,workday,
+lifted,lifted-careers,https://careers.smartrecruiters.com/liftedanupworkcompany,smartrecruiters,,smartrecruiters,
+lifted,lifted-careers-gh,https://job-boards.greenhouse.io/lifted,api_sniffer,"{""api_url"": ""https://boards-api.greenhouse.io/v1/boards/lifted/jobs?content=true"", ""json_path"": ""jobs"", ""url_field"": ""absolute_url"", ""fields"": {""title"": ""title"", ""description"": {""path"": ""content"", ""html_unescape"": true}, ""locations"": ""location.name"", ""job_location_type"": {""path"": ""offices[0].name"", ""map"": {""Remote"": ""remote""}}, ""date_posted"": ""first_published"", ""metadata.departments"": ""departments[].name"", ""metadata.requisition_id"": ""requisition_id""}}",skip,
 liftoff,liftoff-greenhouse,https://job-boards.greenhouse.io/liftoff,greenhouse,"{""token"": ""liftoff""}",skip,
 light,light-ashby,https://jobs.ashbyhq.com/light,ashby,"{""token"": ""light""}",skip,
 lightbringer,lightbringer-career,https://www.lightbringer.com/about/career,dom,"{""url_filter"": ""linkedin\\.com/jobs/view/"", ""url_transform"": {""find"": "".*(?:-|/)(\\d+)(?:/?(?:\\?.*)?)$"", ""replace"": ""https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/\\1""}}",linkedin,
