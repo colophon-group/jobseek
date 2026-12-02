@@ -1,12 +1,12 @@
 {
   "format": "jobseek.lightpanda.capability-census/v1",
   "input": {
-    "boards_row_count": 8381,
-    "boards_sha256": "992565b909d3054365a3d8e18b429f75e89e5edbb8e7a2b13a7cd61bd9f11d05",
+    "boards_row_count": 8382,
+    "boards_sha256": "461bb102860ec58e8154e30631b03c1b4b88c026110609ecd42fe6eb00655553",
     "network_access": false,
     "sanitization": "structural-values-only-v1"
   },
-  "manifest_sha256": "67bf81f443975cab6dfccabbe19a0ee9e70a2357eb9968888a5b2f12ad1297d7",
+  "manifest_sha256": "3b312329c4ccd962896feb95106644b74ffe93681f82bbc69e69903c7124970d",
   "records": [
     {
       "blocker": "pinned_lightpanda_replay_required",
@@ -7872,12 +7872,12 @@
       "compatibility_class": "navigation_dom",
       "config_shape_sha256": "5a08da4785afa1c964a303d332bbded26bf22deb8d73751ad343279b74d02707",
       "crawler_type": "dom",
-      "digest_sha256": "a36f2c267a9107b50ac6c257ad751333ddb3c01276fc5383a2e6e8d82ec9b6be",
+      "digest_sha256": "4eaeb6656ae078ed51ec6dcefc0ca40413a86a0aea3977a82481fe891ee7eeb4",
       "fixture": "synthetic.navigation_dom.v1",
       "id": "registry.scraper.dom",
       "profile_kind": "registry",
-      "source_count": 838,
-      "source_refs_sha256": "d5c4feabe69e8cf92d19f4eaeddfcbbfcf0c2a6ecdcb5e9a6bf821d17436cfa6",
+      "source_count": 839,
+      "source_refs_sha256": "8a277bc74cadd8b17be086cf89e3447a5d3ae57b2f204791a1b066a33eb73986",
       "status": "inventory",
       "surface": "scraper"
     },
@@ -7916,12 +7916,12 @@
       "compatibility_class": "navigation_dom",
       "config_shape_sha256": "73c7f1309b8aa267a58a69e9c21ba8e1bf5190064418b1cffe22e1dd617a08ae",
       "crawler_type": "json-ld",
-      "digest_sha256": "0b131bd7913770dffbbac48d4afc399ad6ef75fa3ff2da72d90f6be11476b946",
+      "digest_sha256": "03ac60e55395e9df4ff41b8d665a50b24c341fb253ff4d16b6823e81df6e172e",
       "fixture": "synthetic.navigation_dom.v1",
       "id": "registry.scraper.json-ld",
       "profile_kind": "registry",
-      "source_count": 915,
-      "source_refs_sha256": "5183fcd30e84d2e2b5cc83fc9c708250bd430eca44616a20fc856f972c6c14ff",
+      "source_count": 916,
+      "source_refs_sha256": "32430485f3f7d0348203c17b3d14e0f97f609c19efae3b74696ff577556e109d",
       "status": "inventory",
       "surface": "scraper"
     },
