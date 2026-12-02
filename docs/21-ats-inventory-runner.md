@@ -345,10 +345,12 @@ impact data without GitHub credentials, then mints the installation token and
 runs the cached GitHub queue pass inside a 45-minute budget. Long artifact
 downloads therefore cannot age out the one-hour installation token.
 
-The persistent root is `/var/lib/jobseek-ats-inventory`. Source and impact
-caches remain bounded by their existing 256/768 MiB limits, raw Parquet files
-remain transient, status history retains 32 runs, and the ledger survives
-disable/rollback. The wrapper has a non-blocking host lock in addition to the
+The persistent root is `/var/lib/jobseek-ats-inventory`. The source and impact
+caches are capped at 256 MiB and 1 GiB respectively. The impact cap includes
+one transient Parquet file of up to 768 MiB, which leaves room for the current
+Workday artifact, and each download must leave 1 GiB of free disk space.
+Status history retains 32 runs, and the ledger survives disable and rollback.
+The wrapper has a non-blocking host lock in addition to the
 cache lock, a four-hour service cap, 1.5 GiB memory limit, one CPU, PID cap,
 read-only container root, dropped capabilities, and no-new-privileges. A
 streaming logger mirrors output to journald while retaining at most a 16 MiB

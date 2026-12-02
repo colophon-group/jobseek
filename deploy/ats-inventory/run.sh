@@ -310,8 +310,8 @@ run_phase() {
       --impact \
       --queue-rollout-cap "$rollout_cap" \
       --max-cache-mib 256 \
-      --impact-max-cache-mib 768 \
-      --impact-max-artifact-mib 512 \
+      --impact-max-cache-mib 1024 \
+      --impact-max-artifact-mib 768 \
       --impact-free-reserve-mib 1024 \
       "${crawler_extra[@]}" \
     2>&1 | /usr/local/sbin/jobseek-ats-inventory-bounded-tee \
