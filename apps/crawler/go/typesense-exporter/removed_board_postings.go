@@ -76,7 +76,7 @@ func sweepRemovedBoardPostings(ctx context.Context, conn *pgx.Conn, configured m
 		defer cancel()
 		if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", queue.OrdinaryLeaseBarrier); err != nil {
 			// A reply may have been lost after the session lock was acquired.
-			_ = conn.Close(context.Background())
+			closeRemovedBoardConnection(conn)
 			return summary, errors.New("native writer barrier unavailable for removed board repair")
 		}
 		defer func() {
@@ -85,7 +85,7 @@ func sweepRemovedBoardPostings(ctx context.Context, conn *pgx.Conn, configured m
 			var released bool
 			if err := conn.QueryRow(cleanup, "SELECT pg_advisory_unlock($1)", queue.OrdinaryLeaseBarrier).Scan(&released); err != nil || !released {
 				// A disconnect also releases a possibly acquired session lock.
-				_ = conn.Close(context.Background())
+				closeRemovedBoardConnection(conn)
 			}
 		}()
 	}
@@ -189,6 +189,12 @@ WHERE id=ANY($1::uuid[]) AND is_active AND last_seen_at<$2`, selectedPostings, c
 	return summary, nil
 }
 
+func closeRemovedBoardConnection(conn *pgx.Conn) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = conn.Close(ctx)
+}
+
 func runRemovedBoardPostingSweep(args []string) error {
 	usage := errors.New("usage: --sweep-removed-board-postings <boards CSV> <CSV SHA-256> <runtime revision> <last seen UTC cutoff> [<dry-run SHA-256 to apply>]")
 	if len(args) != 4 && len(args) != 5 {
@@ -229,7 +235,7 @@ func runRemovedBoardPostingSweep(args []string) error {
 	if err != nil {
 		return errors.New("local database unavailable")
 	}
-	defer conn.Close(context.Background())
+	defer closeRemovedBoardConnection(conn)
 	summary, err := sweepRemovedBoardPostings(ctx, conn, configured, args[1], args[2], cutoff, expected)
 	if err != nil {
 		return err
