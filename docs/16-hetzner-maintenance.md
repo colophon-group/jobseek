@@ -1467,8 +1467,9 @@ exact posting rows.
 
 Use `repair-removed-board-postings` with the same revision, cutoff, and the
 returned digest. The crawler mutation lock prevents a concurrent deployment.
-The command rechecks the plan and locks its boards within one bounded
-PostgreSQL transaction. Any drift rolls back the transaction. Inspect again
+The command briefly takes the existing native writer and lease-reaper barrier
+before rechecking the plan and locking its boards in one bounded PostgreSQL
+transaction. Any drift rolls back the transaction. Inspect again
 after each successful batch until the supported cohort is clear. Boards
 without removal receipts require separate investigation, especially when one
 of the active sources recently reported their postings.

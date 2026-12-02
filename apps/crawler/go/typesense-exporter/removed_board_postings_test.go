@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	queue "github.com/colophon-group/jobseek/apps/crawler/go/ordinary-queue"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestRemovedBoardRegistryRequiresExactCSV(t *testing.T) {
@@ -92,6 +95,39 @@ VALUES ($1::uuid,$2::uuid,$3,true,$4,now()+interval '1 day',$5)`, company, board
 	if fresh.SHA256 == initial.SHA256 || fresh.Candidates != 1 {
 		t.Fatal("dry-run digest missed the change")
 	}
+	writer, err := observer.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback(ctx)
+	if _, err := writer.Exec(ctx, "SELECT pg_advisory_xact_lock_shared($1)", queue.OrdinaryLeaseBarrier); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := pgx.ConnectConfig(ctx, conn.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocked.Close(ctx)
+	var searchPath string
+	if err := conn.QueryRow(ctx, "SHOW search_path").Scan(&searchPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := blocked.Exec(ctx, "SELECT set_config('search_path',$1,false)", searchPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := blocked.Exec(ctx, "SET lock_timeout='20ms'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sweepRemovedBoardPostings(ctx, blocked, configured, "fixture-csv-sha", "fixture-revision", cutoff, fresh.SHA256); err == nil || err.Error() != "native writer barrier unavailable for removed board repair" {
+		t.Fatal("repair did not stop at the held ordinary writer barrier", err)
+	}
+	if err := writer.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := inspect(); got != fresh {
+		t.Fatal("failed repair during writer contention modified the plan")
+	}
+
 	repaired, err := sweepRemovedBoardPostings(ctx, conn, configured, "fixture-csv-sha", "fixture-revision", cutoff, fresh.SHA256)
 	if err != nil || repaired.Updated != 1 || repaired.SHA256 != fresh.SHA256 {
 		t.Fatal("matching dry run did not repair one exact row", repaired, err)

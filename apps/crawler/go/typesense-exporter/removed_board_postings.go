@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	queue "github.com/colophon-group/jobseek/apps/crawler/go/ordinary-queue"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -67,6 +68,26 @@ func sweepRemovedBoardPostings(ctx context.Context, conn *pgx.Conn, configured m
 	opts := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 	if expected != "" {
 		opts.AccessMode = pgx.ReadWrite
+		// Sibling monitor writes can relist a foreign canonical posting
+		// without changing its board_id. Take the same barrier used by
+		// native writers and the reaper before creating the read snapshot.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", queue.OrdinaryLeaseBarrier); err != nil {
+			// A reply may have been lost after the session lock was acquired.
+			_ = conn.Close(context.Background())
+			return summary, errors.New("native writer barrier unavailable for removed board repair")
+		}
+		defer func() {
+			cleanup, stop := context.WithTimeout(context.Background(), time.Second)
+			defer stop()
+			var released bool
+			if err := conn.QueryRow(cleanup, "SELECT pg_advisory_unlock($1)", queue.OrdinaryLeaseBarrier).Scan(&released); err != nil || !released {
+				// A disconnect also releases a possibly acquired session lock.
+				_ = conn.Close(context.Background())
+			}
+		}()
 	}
 	err := pgx.BeginTxFunc(ctx, conn, opts, func(tx pgx.Tx) error {
 		if expected != "" {
