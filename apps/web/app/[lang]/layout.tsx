@@ -183,8 +183,12 @@ export default async function LocaleLayout({ children, params }: Props) {
             <ServiceShutdownNotice />
           </LinguiClientProvider>
         </ThemeProvider>
-        <Analytics />
-        <SpeedInsights />
+        {process.env.VERCEL === "1" && (
+          <>
+            <Analytics />
+            <SpeedInsights />
+          </>
+        )}
       </body>
     </html>
   );

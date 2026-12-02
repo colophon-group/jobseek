@@ -44,7 +44,7 @@ export function SortFilterBar({
   const currentGroup = groupOptions.find((o) => o.value === groupBy);
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       {/* Sort dropdown */}
       <DropdownMenu.Root>
         <DropdownMenu.Trigger asChild>
@@ -62,7 +62,7 @@ export function SortFilterBar({
             {sortOptions.map((opt) => (
               <DropdownMenu.Item
                 key={opt.value}
-                className={`flex cursor-pointer items-center rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-border-soft ${
+                className={`flex cursor-pointer items-center rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-border-soft data-[highlighted]:bg-border-soft ${
                   sortBy === opt.value ? "font-semibold text-primary" : ""
                 }`}
                 onSelect={() => onSortChange(opt.value)}
@@ -91,7 +91,7 @@ export function SortFilterBar({
             {groupOptions.map((opt) => (
               <DropdownMenu.Item
                 key={opt.value}
-                className={`flex cursor-pointer items-center rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-border-soft ${
+                className={`flex cursor-pointer items-center rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-border-soft data-[highlighted]:bg-border-soft ${
                   groupBy === opt.value ? "font-semibold text-primary" : ""
                 }`}
                 onSelect={() => onGroupByChange(opt.value)}

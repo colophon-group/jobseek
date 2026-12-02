@@ -32,7 +32,7 @@ export function AccountSettings({
     setAccounts((prev) => prev.filter((a) => a.providerId !== providerId));
   }, []);
 
-  if (!isLoggedIn) return <LoginPrompt />;
+  if (!isLoggedIn) return <LoginPrompt section="account" />;
   if (!initialData) return null;
 
   const hasPassword = accounts.some((a) => a.providerId === "credential");

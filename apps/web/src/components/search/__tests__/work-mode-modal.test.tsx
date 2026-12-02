@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 
 // Lingui shim — register before imports of Lingui-aware modules.
 import "@/test-utils/lingui-mock";
@@ -18,6 +20,30 @@ beforeEach(() => {
 });
 
 describe("WorkModeModal — per-option counts (#3032)", () => {
+  it("returns focus to the external filter button after Escape", async () => {
+    getWorkModeCountsMock.mockResolvedValue({});
+    const user = userEvent.setup();
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>Work mode</button>
+          <WorkModeModal open={open} onOpenChange={setOpen} selected={[]} onToggle={() => {}} />
+        </>
+      );
+    }
+    render(<Harness />);
+    const trigger = screen.getByRole("button", { name: "Work mode" });
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true));
+
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
   it("renders counts next to each option from Typesense facet", async () => {
     getWorkModeCountsMock.mockResolvedValue({
       onsite: 42,

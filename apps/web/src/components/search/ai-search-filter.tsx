@@ -53,6 +53,8 @@ type Props = {
   presentation?: "popover" | "drawer";
   /** Narrowed results rendered inside the drawer while the broad feed stays below. */
   drawerContent?: ReactNode | ((isOpen: boolean) => ReactNode);
+  /** Broad results rendered inside the same card when the drawer is closed. */
+  allResultsContent?: ReactNode;
   /** Lets the result stack remove the covered broad list from page layout. */
   onDrawerOpenChange?: (open: boolean) => void;
   /** Shared watchlists can expose saved results without owner mutation controls. */
@@ -255,6 +257,7 @@ export function AiSearchFilter({
   align = "left",
   presentation = "popover",
   drawerContent,
+  allResultsContent,
   onDrawerOpenChange,
   readOnly = false,
   defaultOpen = false,
@@ -445,7 +448,8 @@ export function AiSearchFilter({
     }
     openPanel();
     window.requestAnimationFrame(() => {
-      rootRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      rootRef.current?.scrollIntoView?.({ behavior: reduceMotion ? "instant" : "smooth", block: "start" });
     });
   }
 
@@ -672,7 +676,7 @@ export function AiSearchFilter({
             comment: "Accessible label for the compact precise-matching control between watchlist stats and results",
             message: "Precise matching",
           })}
-          className={`flex min-h-11 w-full min-w-0 flex-wrap items-center gap-2.5 rounded-t-[inherit] bg-background/40 px-3 py-2 ${open ? "" : "rounded-b-[inherit]"}`}
+          className={`flex min-h-11 w-full min-w-0 flex-wrap items-center gap-2.5 rounded-t-[inherit] bg-background/40 px-3 py-2 ${open || allResultsContent != null ? "" : "rounded-b-[inherit]"}`}
         >
           <span className="grid size-7 shrink-0 place-items-center rounded-md bg-primary/10 text-primary">
             {eligibility.status === "subscription_required" ? (
@@ -1152,6 +1156,11 @@ export function AiSearchFilter({
           </section>
         </>
       )}
+      {isDrawer && !open && allResultsContent != null ? (
+        <div className="min-w-0 max-w-full border-t border-divider px-4 pb-2">
+          {allResultsContent}
+        </div>
+      ) : null}
       {isDrawer ? (
         <ScrollNarrowingReminder
           enabled={

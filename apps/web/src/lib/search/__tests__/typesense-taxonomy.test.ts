@@ -14,6 +14,7 @@ import {
   fetchLocationDocumentsWithAncestors,
   fetchOccupationDocuments,
   fetchTechnologyDocuments,
+  fetchTechnologyFilterSlugs,
 } from "../typesense-taxonomy";
 
 beforeEach(() => {
@@ -68,6 +69,26 @@ describe("Typesense taxonomy provider", () => {
     expect(mocks.search).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({ page: 2, per_page: 250 }),
+    );
+  });
+
+  it("fetches only the canonical slugs for technology chips on a posting", async () => {
+    mocks.search.mockResolvedValue({
+      found: 2,
+      hits: [
+        { document: { technology_id: 7, slug: "cplusplus" } },
+        { document: { technology_id: 8, slug: "dotnet" } },
+      ],
+    });
+
+    await expect(fetchTechnologyFilterSlugs([7, 8, 7])).resolves.toEqual(
+      new Map([[7, "cplusplus"], [8, "dotnet"]]),
+    );
+    expect(mocks.search).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        filter_by: "technology_id:[7,8]",
+        include_fields: "technology_id,slug",
+      }),
     );
   });
 

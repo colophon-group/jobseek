@@ -4,6 +4,7 @@ import { normalizePostingTitle } from "@/lib/posting-title";
 import { logExternalError } from "@/lib/safe-external-error";
 import { getSearchClient } from "./typesense-client";
 import { withTypesenseRetry } from "./typesense-retry";
+import { fetchTechnologyFilterSlugs } from "./typesense-taxonomy";
 
 interface JobPostingDocument extends Record<string, unknown> {
   id: string;
@@ -46,6 +47,7 @@ interface CompanyDocument extends Record<string, unknown> {
 interface LocationDocument extends Record<string, unknown> {
   id: string;
   location_id: number;
+  slug: string;
   name_en: string;
   name_de?: string;
   name_fr?: string;
@@ -84,6 +86,7 @@ export interface IndexedPostingDetail extends IndexedPostingSnapshot {
   company: IndexedPostingSnapshot["company"] & { logo: string | null };
   locations: {
     id: number;
+    slug?: string;
     name: string;
     type: string;
     geoType?: string;
@@ -92,7 +95,7 @@ export interface IndexedPostingDetail extends IndexedPostingSnapshot {
   employmentType: string | null;
   experienceMin: number | null;
   experienceMax: number | null;
-  technologies: { id: number; name: string }[];
+  technologies: { id: number; name: string; slug?: string }[];
   seniority: { id: number; slug: string; name: string } | null;
   descriptionLocale: string;
 }
@@ -269,6 +272,7 @@ export async function fetchIndexedPostingStates(
 export async function fetchIndexedPostingDetail(
   postingId: string,
   requestedLocale: string,
+  { includeTechnologySlugs = false }: { includeTechnologySlugs?: boolean } = {},
 ): Promise<IndexedPostingDetail | null> {
   try {
     const doc = await retrieveDocument<JobPostingDocument>(
@@ -311,10 +315,18 @@ export async function fetchIndexedPostingDetail(
       });
     }
 
-    const [company, locationDocs, seniority] = await Promise.all([
+    const technologyIds = doc.technology_ids ?? [];
+    const technologySlugsPromise = includeTechnologySlugs
+      ? fetchTechnologyFilterSlugs(technologyIds).catch((error) => {
+          logExternalError("warn", { service: "typesense", operation: "posting_technology_slugs" }, error);
+          return new Map<number, string>();
+        })
+      : undefined;
+    const [company, locationDocs, seniority, technologySlugs] = await Promise.all([
       companyPromise,
       Promise.all(locationPromises),
       seniorityPromise,
+      technologySlugsPromise,
     ]);
     const snapshot = mapSnapshot(doc);
 
@@ -323,6 +335,7 @@ export async function fetchIndexedPostingDetail(
       const localizedName = location?.[`name_${locale}`] as string | undefined;
       return {
         id,
+        slug: location?.slug || undefined,
         name: localizedName || location?.name_en || doc.location_names[index] || "",
         type: doc.location_types?.[index] ?? "onsite",
         geoType: location?.type || doc.location_geo_types?.[index] || undefined,
@@ -330,9 +343,10 @@ export async function fetchIndexedPostingDetail(
       };
     });
 
-    const technologies = (doc.technology_ids ?? []).map((id, index) => ({
+    const technologies = technologyIds.map((id, index) => ({
       id,
       name: doc.technology_names?.[index] ?? "",
+      slug: technologySlugs?.get(id) || undefined,
     })).filter((technology) => technology.name !== "");
 
     const descriptionLocale = doc.locales?.find((value) => value !== "_none") ?? "en";

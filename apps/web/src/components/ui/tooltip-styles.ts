@@ -1,7 +1,7 @@
 /** Standardized tooltip class names — import from here instead of duplicating. */
 
 const animationClasses =
-  "data-[state=delayed-open]:animate-[tooltip-in_150ms_ease] data-[state=instant-open]:animate-[tooltip-in_150ms_ease] data-[state=closed]:animate-[tooltip-out_100ms_ease_forwards]";
+  "motion-safe:data-[state=delayed-open]:animate-[tooltip-in_150ms_ease] motion-safe:data-[state=instant-open]:animate-[tooltip-in_150ms_ease] motion-safe:data-[state=closed]:animate-[tooltip-out_100ms_ease_forwards]";
 
 /** Default dark tooltip (white text on dark translucent bg). */
 export const tooltipClass =
