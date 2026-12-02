@@ -93,7 +93,6 @@ def test_quarantine_alerts_are_owned_and_have_runbooks() -> None:
     rules = [rule for group in groups for rule in group["rules"]]
     names = {
         "CrawlerBoardQuarantineSchemaMissing",
-        "CrawlerBoardQuarantineHasActivePostings",
         "CrawlerBoardQuarantineStale",
         "CrawlerBoardQuarantineRecoveryStalled",
         "CrawlerBoardGoneSchemaMissing",
@@ -102,6 +101,9 @@ def test_quarantine_alerts_are_owned_and_have_runbooks() -> None:
     }
     selected = [rule for rule in rules if rule.get("alert") in names]
 
+    alert_names = {rule.get("alert") for rule in rules}
+    assert "CrawlerBoardQuarantineHasActivePostings" not in alert_names
+    assert "CrawlerPhantomActivePostings" in alert_names
     assert {rule["alert"] for rule in selected} == names
     for rule in selected:
         assert rule["labels"]["owner"] == "codex-error-review"

@@ -75,6 +75,7 @@ def test_unit_metrics_distinguish_scheduled_and_unscheduled_timers(
         )
 
     monkeypatch.setattr(host.subprocess, "run", run)
+    monkeypatch.setattr(host, "_unit_enabled", lambda _unit: False)
     lines: list[str] = []
 
     host._collect_unit_metrics("crawler", lines)
@@ -96,6 +97,14 @@ def test_unit_metrics_distinguish_scheduled_and_unscheduled_timers(
     )
     running_labels = 'host_role="crawler",unit="jobseek-codex-daily-error-review.timer"'
     assert f"jobseek_host_timer_scheduled{{{running_labels}}} 1" in content
+    annotations_timer = "jobseek-codex-daily-annotations.timer"
+    assert annotations_timer not in content
+
+    monkeypatch.setattr(host, "_unit_enabled", lambda unit: unit == annotations_timer)
+    lines.clear()
+    host._collect_unit_metrics("crawler", lines)
+    labels = f'host_role="crawler",unit="{annotations_timer}"'
+    assert f"jobseek_host_timer_scheduled{{{labels}}} 1" in lines
 
 
 def test_redaction_removes_credentials_and_private_identifiers() -> None:
@@ -1079,7 +1088,7 @@ def test_rule_source_has_bounded_owned_groups() -> None:
         "jobseek_typesense_reliability": 7,
         "jobseek_telemetry_delivery": 10,
         "jobseek_crawler_reliability": 19,
-        "jobseek_crawler_board_quarantine": 8,
+        "jobseek_crawler_board_quarantine": 7,
         "jobseek_ats_inventory": 5,
         "jobseek_redis_capacity": 4,
         "jobseek_operator_handoffs": 3,

@@ -1399,6 +1399,10 @@ The PostgreSQL host sampler exports the durable cohort:
 - `jobseek_crawler_quarantine_active_postings`
 - `jobseek_crawler_board_recoveries_total`
 
+The active-posting count measures the cohort preserved during recovery.
+The stale-quarantine and stalled-recovery alerts track this cohort, and the
+phantom-active alert covers disabled and confirmed-gone boards.
+
 Inspect the source of truth without changing it:
 
 ```bash
@@ -1644,8 +1648,10 @@ Current policy:
 
 - on the pull-only crawler host, prune all unused Docker builder cache; on the
   other hosts, prune builder cache older than 24 hours
-- automated image deletion is limited to the recurring source proven on the
-  crawler host: old `jobseek-crawler` and `jobseek-crawler-browser` releases;
+- automated image deletion on the crawler host covers old `jobseek-crawler`
+  releases. It also covers old `jobseek-crawler-browser` releases when the
+  active release uses the legacy backend. With a verified native release, the
+  retired browser images are held outside the deletion set;
   do not age-prune unrelated or data-host images because image creation time is
   not local pull time and cannot safely exclude a concurrent pull/deploy window
 - if root free space remains below the role floor after policy-safe cleanup,
@@ -1660,9 +1666,9 @@ Current policy:
   required by manual capacity work
 - on the crawler host, share the deploy mutation lock, keep every image
   referenced by any running or stopped container, and keep two distinct unused
-  `jobseek-crawler` and `jobseek-crawler-browser` images referenced by the
-  newest verified prior release generations; remove failed candidates and
-  older generations by immutable image ID
+  images per managed repository referenced by the newest verified prior
+  generations. Remove failed candidates and older generations by immutable
+  image ID
 
 The crawler-specific rule matters because repeated versioned deploys can
 consume tens of GiB before a normal age-based prune would trigger.

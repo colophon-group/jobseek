@@ -98,7 +98,6 @@ ROLE_UNITS = {
         "jobseek-crawler-reconciliation.timer",
         "jobseek-ats-inventory.timer",
         "jobseek-codex-governor.timer",
-        "jobseek-codex-daily-annotations.timer",
         "jobseek-codex-daily-error-review.timer",
     ),
     "postgresql": (
@@ -123,7 +122,7 @@ ROLE_BACKUPS = {
 }
 
 OPTIONAL_ROLE_UNITS = {
-    "crawler": (),
+    "crawler": ("jobseek-codex-daily-annotations.timer",),
     "postgresql": (),
     "typesense": ("jobseek-web-postgresql-backup.timer",),
 }

@@ -75,7 +75,7 @@ def test_repository_retention_protects_active_release_during_container_outage(
     assert removable == {failed}
 
 
-def _write_release(path: Path, *, crawler: str, browser: str) -> None:
+def _write_release(path: Path, *, crawler: str, browser: str, backend: str = "legacy") -> None:
     path.mkdir()
     success = (
         f"CRAWLER_IMAGE_REF={gc.CRAWLER_REPOSITORIES[0]}@sha256:{crawler * 64}\n"
@@ -83,8 +83,12 @@ def _write_release(path: Path, *, crawler: str, browser: str) -> None:
     )
     (path / "success.env").write_text(success, encoding="utf-8")
     digest = hashlib.sha256(success.encode()).hexdigest()
+    environment = f"CRAWLER_RUNTIME_BACKEND={backend}\n{success}"
+    (path / "environment.env").write_text(environment, encoding="utf-8")
+    environment_digest = hashlib.sha256(environment.encode()).hexdigest()
     (path / "release.manifest").write_text(
-        f"RELEASE_FORMAT_VERSION=3\nSUCCESS_SHA256={digest}\n",
+        f"RELEASE_FORMAT_VERSION=3\nSUCCESS_SHA256={digest}\n"
+        f"ENVIRONMENT_SHA256={environment_digest}\n",
         encoding="utf-8",
     )
 
@@ -156,6 +160,31 @@ def test_release_history_rejects_partial_active_generation(
     monkeypatch.setattr(gc, "ACTIVE_RELEASE_POINTER", pointer)
 
     with pytest.raises(gc.GarbageCollectionError, match="release evidence"):
+        gc._release_ref_history()
+
+
+def test_native_release_uses_attested_environment_and_excludes_retired_browser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / ".crawler-release-generations"
+    root.mkdir()
+    active = root / "release-native.aaaa"
+    previous = root / "release-previous.bbbb"
+    _write_release(active, crawler="a", browser="b", backend="go")
+    _write_release(previous, crawler="c", browser="d", backend="go")
+    pointer = tmp_path / ".crawler-active-release"
+    pointer.symlink_to(active)
+    monkeypatch.setattr(gc, "ACTIVE_RELEASE_ROOT", root)
+    monkeypatch.setattr(gc, "ACTIVE_RELEASE_POINTER", pointer)
+    crawler = gc.CRAWLER_REPOSITORIES[0]
+
+    assert gc._release_ref_history() == (
+        {crawler: f"{crawler}@{_image('a')}"},
+        {crawler: [f"{crawler}@{_image('c')}"]},
+    )
+
+    (active / "environment.env").write_text("CRAWLER_RUNTIME_BACKEND=go\n", encoding="utf-8")
+    with pytest.raises(gc.GarbageCollectionError, match="digest verification"):
         gc._release_ref_history()
 
 
@@ -325,6 +354,34 @@ def test_crawler_plan_never_removes_id_retained_by_another_repository(
 
     assert gc._prune_crawler_images(config) == (1, 0)
     assert [image.image_id for image in removed] == [crawler_old]
+
+
+def test_native_crawler_gc_retains_local_browser_images_without_requiring_browser_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    crawler, browser = gc.CRAWLER_REPOSITORIES
+    active, rollback, shared, obsolete = (_image(value) for value in "abcd")
+    active_ref, rollback_ref = (f"{crawler}@{_image(value)}" for value in "12")
+    crawler_images = [
+        gc.Image(active, "2026-09-14T00:00:00Z", frozenset({active_ref})),
+        gc.Image(rollback, "2026-09-13T00:00:00Z", frozenset({rollback_ref})),
+        gc.Image(obsolete, "2026-09-12T00:00:00Z"),
+        gc.Image(shared, "2026-09-11T00:00:00Z"),
+    ]
+    repositories = {crawler: crawler_images, browser: [crawler_images[-1]]}
+    monkeypatch.setattr(gc, "_container_image_ids", lambda: {active})
+    monkeypatch.setattr(
+        gc, "_release_ref_history", lambda: ({crawler: active_ref}, {crawler: [rollback_ref]})
+    )
+    monkeypatch.setattr(gc, "_all_images", lambda: crawler_images)
+    monkeypatch.setattr(gc, "_repository_images", repositories.__getitem__)
+    removed: list[gc.Image] = []
+    monkeypatch.setattr(
+        gc, "_remove_images", lambda images: (removed.extend(images) or len(images), 0)
+    )
+
+    assert gc._prune_crawler_images(gc.Config("crawler", 15, 1, None)) == (1, 0)
+    assert [image.image_id for image in removed] == [obsolete]
 
 
 def test_crawler_gc_prunes_all_builder_cache_but_never_crosses_retention_floor(
