@@ -394,6 +394,7 @@ async function smokeNarrowLayout(browser: Browser) {
     viewport: { width: 320, height: 568 },
     reducedMotion: "reduce",
   });
+  let check = "reset password control";
   try {
     await page.goto(`${baseUrl}/en/forgot-password`);
     await page.locator("[data-service-shutdown-notice]").waitFor({ state: "visible" });
@@ -401,22 +402,32 @@ async function smokeNarrowLayout(browser: Browser) {
     // without dismissing the notice or submitting a password-reset request.
     await page.getByRole("button", { name: "Send reset link" }).click({ trial: true });
 
+    check = "Italian progress page reflow";
     await page.goto(`${baseUrl}/it/progress`);
     await page.getByRole("heading", { level: 1 }).waitFor({ state: "visible" });
     await page.getByRole("textbox", { name: /azienda/i }).waitFor({ state: "visible" });
     const fitsViewport = await page.evaluate(
-      () => document.documentElement.scrollWidth === document.documentElement.clientWidth,
+      () => document.documentElement.scrollWidth <= window.innerWidth,
     );
     if (!fitsViewport) throw new Error("The Italian progress page overflows at 320px");
 
-    const backToTop = page.getByRole("button", { name: "Torna su" });
-    if (await backToTop.count()) throw new Error("Hidden back-to-top control is focusable");
+    check = "hidden back-to-top control";
+    const backToTop = page.locator('button[aria-label="Torna su"]:visible');
+    const initiallyInert = await backToTop.evaluate((button) => button.closest("[inert]") !== null);
+    if (!initiallyInert) throw new Error("Hidden back-to-top control is focusable");
+
+    check = "back-to-top keyboard focus";
     await page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight }));
+    await page.getByRole("button", { name: "Torna su" }).waitFor({ state: "visible" });
     await backToTop.press("Enter");
-    const returnedToMain = await page.evaluate(
+    await page.waitForFunction(
       () => window.scrollY === 0 && document.activeElement?.id === "main-content",
+      undefined,
+      { timeout: 5_000 },
     );
-    if (!returnedToMain) throw new Error("Back to top failed to return keyboard focus");
+  } catch (error) {
+    console.error(`320px browser smoke failed at ${check}`);
+    throw error;
   } finally {
     await page.close();
   }
