@@ -906,6 +906,11 @@ the Grafana-backed PostgreSQL operational preflight before stopping or
 replacing any workload. It requires fresh telemetry, database readiness, at
 least 15% XFS free, at least 20% backup-repository free, the full reserve, a
 fresh successful backup, and no archive failure in the latest hour.
+Capacity checks pair available bytes with size for the canonical data mount
+`/mnt/HC_Volume_105256309` and backup mount `/mnt/jobseek-postgresql-backups`.
+The web PostgreSQL alias `/mnt/jobseek-postings-postgresql` shares the data
+device. The preflight uses the canonical mount to avoid substituting an alias
+or another filesystem for missing or ambiguous capacity evidence.
 
 ## Fleet Observability
 

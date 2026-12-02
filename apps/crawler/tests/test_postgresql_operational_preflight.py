@@ -29,6 +29,23 @@ def test_validate_accepts_recovered_postgresql_contract() -> None:
     preflight.validate(healthy())
 
 
+def test_filesystem_ratios_select_only_canonical_mounts() -> None:
+    for name, mountpoint in (
+        ("data_free_ratio", "/mnt/HC_Volume_105256309"),
+        ("repository_free_ratio", "/mnt/jobseek-postgresql-backups"),
+    ):
+        query = preflight.QUERIES[name]
+        assert query.count(f'mountpoint="{mountpoint}"') == 2
+        assert "max(" not in query
+
+
+@pytest.mark.parametrize("values", ([], [{"value": [1234, "0.6"]}] * 2))
+def test_missing_or_ambiguous_filesystem_has_attributable_error(values: list) -> None:
+    payload = {"status": "success", "data": {"result": values}}
+    with pytest.raises(preflight.PreflightError, match="data_free_ratio returned"):
+        preflight._scalar(payload, "data_free_ratio")
+
+
 @pytest.mark.parametrize(
     ("field", "value", "message"),
     (
@@ -39,6 +56,7 @@ def test_validate_accepts_recovered_postgresql_contract() -> None:
         ("backup_attempt_success", 0, "backup attempt failed"),
         ("backup_age_seconds", 129_601, "backup is stale"),
         ("archive_failures_1h", 1, "archive failure"),
+        ("data_free_ratio", float("nan"), "missing or non-finite"),
     ),
 )
 def test_validate_blocks_unsafe_mutation(field: str, value: float, message: str) -> None:
