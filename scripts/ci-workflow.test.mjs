@@ -1665,7 +1665,7 @@ test("scheduled maintenance one-offs carry exact validated provenance labels", (
     "com.docker.compose.project=deploy",
     "com.docker.compose.oneoff=True",
     "jobseek.maintenance.operation=${TASK}",
-    "jobseek.maintenance.issue=2630",
+    "maintenance_issue=2630",
     "jobseek.maintenance.revision=${GITHUB_SHA}",
     "jobseek.maintenance.budget-seconds=${operation_budget}",
   ]) {
@@ -1681,7 +1681,7 @@ test("scheduled maintenance one-offs carry exact validated provenance labels", (
   assert.match(crawlerScheduledMaintenanceWorkflow, /operation_budget=7200/);
   assert.match(
     crawlerScheduledMaintenanceWorkflow,
-    /if \[\[ "\$TASK" == backfill-typesense \|\| "\$TASK" == verify-typesense-taxonomies \]\]; then[\s\S]*operation_budget=14400/,
+    /if \[\[ "\$TASK" == backfill-typesense \|\| "\$TASK" == verify-typesense-taxonomies \|\| "\$TASK" == \*-removed-board-postings \]\]; then[\s\S]*operation_budget=14400/,
   );
   assert.match(
     crawlerScheduledMaintenanceWorkflow,
@@ -1697,11 +1697,11 @@ test("taxonomy verification dispatch is exact-revision and verification-only", (
   );
   assert.match(
     crawlerScheduledMaintenanceWorkflow,
-    /if \[\[ "\$task" == backfill-typesense \|\| "\$task" == verify-typesense-taxonomies \]\]; then[\s\S]*\^\[0-9a-f\]\{40\}\$/,
+    /if \[\[ "\$task" == backfill-typesense \|\| "\$task" == verify-typesense-taxonomies \|\| "\$task" == \*-removed-board-postings \]\]; then[\s\S]*\^\[0-9a-f\]\{40\}\$/,
   );
   assert.match(
     crawlerScheduledMaintenanceWorkflow,
-    /if \[\[ "\$TASK" == backfill-typesense \|\| "\$TASK" == verify-typesense-taxonomies \]\]; then[\s\S]*Live crawler revision does not match the requested deployment[\s\S]*Expected exactly one live exporter container[\s\S]*Live exporter still has a relational mirror credential/,
+    /if \[\[ "\$TASK" == backfill-typesense \|\| "\$TASK" == verify-typesense-taxonomies \|\| "\$TASK" == \*-removed-board-postings \]\]; then[\s\S]*Live crawler revision does not match the requested deployment[\s\S]*Expected exactly one live exporter container[\s\S]*Live exporter still has a relational mirror credential/,
   );
   const verificationBranch = crawlerScheduledMaintenanceWorkflow.match(
     /elif \[\[ "\$TASK" == verify-typesense-taxonomies \]\]; then[\s\S]*?^              fi$/m,
@@ -1715,8 +1715,18 @@ test("taxonomy verification dispatch is exact-revision and verification-only", (
   assert.doesNotMatch(verificationBranch[0], /crawler reconcile/);
   assert.match(
     crawlerScheduledMaintenanceWorkflow,
-    /\^crawler-\(backfill-typesense\|refresh-typesense\|verify-typesense-taxonomies\)-/,
+    /\^crawler-\(backfill-typesense\|refresh-typesense\|verify-typesense-taxonomies\|inspect-removed-board-postings\|repair-removed-board-postings\)-/,
   );
+});
+
+test("removed-board repair requires a digest-bound inspect task on the active release", () => {
+  const workflow = crawlerScheduledMaintenanceWorkflow;
+  assert.match(workflow, /inspect-removed-board-postings[\s\S]*repair-removed-board-postings/);
+  assert.match(workflow, /refs\/heads\/main[\s\S]*INPUT_REMOVED_BOARD_PLAN_SHA.*\{64\}/);
+  assert.match(workflow, /flock -w 7200 9[\s\S]*Live crawler revision does not match the requested deployment[\s\S]*DATA_FILES_SHA256/);
+  assert.match(workflow, /boards\.csv,dst=\/run\/jobseek-boards\.csv,readonly/);
+  assert.match(workflow, /removed-board-postings[\s\S]*required_env=\(LOCAL_DATABASE_URL\)/);
+  assert.match(workflow, /operation_budget=120[\s\S]*--sweep-removed-board-postings[\s\S]*repair-removed-board-postings[\s\S]*operation_command\+=\("\$REMOVED_BOARD_PLAN_SHA"\)/);
 });
 
 test("recurring crawler operations use the bounded maintenance wrapper", () => {

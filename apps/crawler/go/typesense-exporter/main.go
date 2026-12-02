@@ -218,6 +218,13 @@ func main() {
 		return
 	}
 
+	if len(os.Args) >= 2 && os.Args[1] == "--sweep-removed-board-postings" {
+		if err := runRemovedBoardPostingSweep(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "--reconcile" {
 		if err := runReconcile(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)

@@ -1455,28 +1455,27 @@ recover through the provider-native monitor path. A configured `gone` board
 is eligible only after the spaced provider-gone policy has recorded its
 terminal timestamp and at least two confirmations.
 
-Start with the read-only classification from a deployed crawler container:
+For disabled boards with a configuration-removal receipt, use the manual
+`inspect-removed-board-postings` task in
+[`crawler-scheduled-maintenance.yml`](../.github/workflows/crawler-scheduled-maintenance.yml).
+Supply the exact running crawler revision and a UTC last-seen cutoff at least
+seven days old. It verifies the installed CSV digest and proposes at most
+1,000 active postings. A board with a recent or unknown last sighting on any
+active posting stays outside the repair. The dry run returns aggregate counts
+and a digest binding the release revision, CSV, cutoff, board receipts, and
+exact posting rows.
 
-```bash
-docker exec deploy-worker-1-1 uv run --no-sync crawler sweep-phantoms --dry-run
-```
+Use `repair-removed-board-postings` with the same revision, cutoff, and the
+returned digest. The crawler mutation lock prevents a concurrent deployment.
+The command rechecks the plan and locks its boards within one bounded
+PostgreSQL transaction. Any drift rolls back the transaction. Inspect again
+after each successful batch until the supported cohort is clear. Boards
+without removal receipts require separate investigation, especially when one
+of the active sources recently reported their postings.
 
-The live invocation holds a PostgreSQL session advisory lock, commits at most
-1,000 rows per transaction, and rechecks terminal board state inside every
-chunk. `FOR UPDATE SKIP LOCKED` lets live workers finish rows they already
-own. The default invocation is capped at 100 chunks; if `remaining_postings`
-is nonzero, rerun the same command rather than increasing limits during an
-incident:
-
-```bash
-docker exec deploy-worker-1-1 uv run --no-sync crawler sweep-phantoms
-```
-
-Every tombstone sets `updated_at=clock_timestamp()` so the ordered exporter
-publishes it through the normal local PostgreSQL-to-Typesense CDC path. The
-command also recomputes Typesense company/taxonomy counts. A signal or failure rolls back only the current
-chunk; already committed chunks remain safe and the next invocation resumes
-from the remaining active rows.
+Each tombstone advances `updated_at` so the normal local PostgreSQL-to-Typesense
+exporter publishes it. Follow normal reconciliation to verify the index
+caught up and the scheduled refresh updated derived counts.
 
 The PostgreSQL host sampler checks the invariant every minute:
 
@@ -1485,9 +1484,9 @@ The PostgreSQL host sampler checks the invariant every minute:
 - `jobseek_crawler_phantom_active_oldest_seconds`
 
 `CrawlerPhantomActivePostings` fires after 15 minutes of nonzero drift. After
-a repair, require the local count to be zero, wait for the exporter cursor to
-pass the repair timestamps, and compare exact active posting IDs in local
-PostgreSQL and Typesense for every affected company. Do not clear the alert or
+a repair, require the inspected cohort count to be zero, wait for the exporter
+cursor to pass the repair timestamps, and compare exact active posting IDs in
+local PostgreSQL and Typesense for every affected company. Do not clear the alert or
 edit exporter cursors manually.
 
 ## Provider-Gone Confirmation and Recovery
