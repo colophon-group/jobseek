@@ -199,7 +199,7 @@ def _image_generation(image_id: str) -> str:
     return hashlib.sha256(image_id.encode("ascii")).hexdigest()[:16]
 
 
-def _exact_values(path: Path) -> dict[str, str]:
+def _exact_values(path: Path, expected_digest: str | None = None) -> dict[str, str]:
     try:
         metadata = path.lstat()
     except FileNotFoundError as exc:
@@ -208,8 +208,11 @@ def _exact_values(path: Path) -> dict[str, str]:
         raise GarbageCollectionError("release evidence is not an exact regular file")
     if metadata.st_size > 64 * 1024:
         raise GarbageCollectionError("release evidence exceeds its size bound")
+    content = path.read_bytes()
+    if expected_digest is not None and hashlib.sha256(content).hexdigest() != expected_digest:
+        raise GarbageCollectionError("release evidence failed digest verification")
     values: dict[str, list[str]] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in content.decode("utf-8").splitlines():
         key, separator, value = line.partition("=")
         if not separator:
             raise GarbageCollectionError("release evidence is malformed")
@@ -219,14 +222,8 @@ def _exact_values(path: Path) -> dict[str, str]:
     return {key: items[0] for key, items in values.items()}
 
 
-def _verified_release_refs(release: Path) -> dict[str, str]:
-    manifest = _exact_values(release / "release.manifest")
-    success_path = release / "success.env"
-    success = _exact_values(success_path)
-    expected_digest = manifest.get("SUCCESS_SHA256", "")
-    actual_digest = hashlib.sha256(success_path.read_bytes()).hexdigest()
-    if not re.fullmatch(r"[0-9a-f]{64}", expected_digest) or expected_digest != actual_digest:
-        raise GarbageCollectionError("release success evidence failed verification")
+def _verified_release_refs(release: Path, manifest: dict[str, str]) -> dict[str, str]:
+    success = _exact_values(release / "success.env", manifest.get("SUCCESS_SHA256", ""))
     refs: dict[str, str] = {}
     for repository, key in zip(
         CRAWLER_REPOSITORIES,
@@ -260,9 +257,30 @@ def _release_ref_history() -> tuple[dict[str, str], dict[str, list[str]]]:
         raise GarbageCollectionError("crawler active release is unavailable") from exc
     if not stat.S_ISDIR(active_metadata.st_mode) or stat.S_ISLNK(active_metadata.st_mode):
         raise GarbageCollectionError("crawler active release is unsafe")
-    active_refs = _verified_release_refs(active)
+    manifest = _exact_values(active / "release.manifest")
+    active_refs = _verified_release_refs(active, manifest)
     if set(active_refs) != set(CRAWLER_REPOSITORIES):
         raise GarbageCollectionError("crawler active release lacks required image evidence")
+    release_format = manifest.get("RELEASE_FORMAT_VERSION")
+    if release_format == "3":
+        environment = _exact_values(
+            active / "environment.env", manifest.get("ENVIRONMENT_SHA256", "")
+        )
+        crawler_repository, browser_repository = CRAWLER_REPOSITORIES
+        if (
+            environment.get("CRAWLER_IMAGE_REF") != active_refs[crawler_repository]
+            or environment.get("BROWSER_IMAGE_REF") != active_refs[browser_repository]
+        ):
+            raise GarbageCollectionError("crawler active release image evidence disagrees")
+        backend = environment.get("CRAWLER_RUNTIME_BACKEND")
+        if backend == "go":
+            # The native release still records the historical browser reference
+            # in its metadata. Its Compose runtime does not use that image.
+            del active_refs[browser_repository]
+        elif backend != "legacy":
+            raise GarbageCollectionError("crawler active release backend is unsupported")
+    elif release_format not in {"1", "2"}:
+        raise GarbageCollectionError("crawler active release format is unsupported")
 
     releases: list[tuple[int, Path]] = []
     for entry in ACTIVE_RELEASE_ROOT.iterdir():
@@ -271,17 +289,17 @@ def _release_ref_history() -> tuple[dict[str, str], dict[str, list[str]]]:
         metadata = entry.lstat()
         if stat.S_ISDIR(metadata.st_mode) and not stat.S_ISLNK(metadata.st_mode):
             releases.append((metadata.st_mtime_ns, entry))
-    history = {repository: [] for repository in CRAWLER_REPOSITORIES}
+    history: dict[str, list[str]] = {repository: [] for repository in active_refs}
     for _, release in sorted(releases, key=lambda item: (item[0], item[1].name), reverse=True):
         try:
-            refs = _verified_release_refs(release)
+            refs = _verified_release_refs(release, _exact_values(release / "release.manifest"))
         except GarbageCollectionError:
             # A failed publication may leave a partial non-active directory.
             # It is neither retention authority nor a reason to suppress safe
             # cleanup based on the separately verified active/rollback set.
             continue
         for repository, ref in refs.items():
-            if ref not in history[repository]:
+            if repository in history and ref not in history[repository]:
                 history[repository].append(ref)
     return active_refs, history
 
@@ -366,6 +384,11 @@ def _prune_crawler_images(config: Config) -> tuple[int, int]:
     managed: set[str] = set()
     immediately_removable: set[str] = set()
     for repository in CRAWLER_REPOSITORIES:
+        if repository not in active_refs:
+            # A retired family can share IDs with managed images. Preserve
+            # everything Docker still associates with that family.
+            protected.update(image.image_id for image in _repository_images(repository))
+            continue
         try:
             active_image = reference_index[active_refs[repository]]
         except KeyError as exc:

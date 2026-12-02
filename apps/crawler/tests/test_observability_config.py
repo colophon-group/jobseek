@@ -51,8 +51,8 @@ def test_crawler_metrics_alert_counts_present_but_unhealthy_targets() -> None:
     rule = _alert_rule("NoMetricsFromCrawler")
 
     assert rule["expr"] == (
-        '(count(max_over_time(up{job="crawler",instance=~"worker-[123]|browser-1|exporter|drain"}'
-        "[2m]) == 1) or vector(0)) < 6"
+        '(count(max by (instance) (max_over_time(up{job="crawler",'
+        'instance=~"ordinary-go|exporter|drain"}[2m])) == 1) or vector(0)) < 3'
     )
     assert rule["for"] == "1m"
     assert rule["labels"]["severity"] == "critical"
@@ -388,6 +388,9 @@ def test_postgresql_backup_repository_alert_forecasts_cifs_exhaustion() -> None:
     assert 'fstype="cifs"' in rule["expr"]
     assert "< 0.35" in rule["expr"]
     assert "predict_linear" in rule["expr"]
+    assert "min_over_time" in rule["expr"]
+    assert "}[24h]" in rule["expr"]
+    assert ")[7d:6h]" in rule["expr"]
     assert "7 * 24 * 60 * 60" in rule["expr"]
     assert rule["for"] == "3m"
     assert rule["labels"]["severity"] == "critical"

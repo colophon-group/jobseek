@@ -351,6 +351,29 @@ func TestRealOwnedHostSuccessAndStaleOutcomeGuards(t *testing.T) {
 	settleLifecycle(t, f, c, result)
 }
 
+func TestRealOwnedHostSuccessRejectsSupersededReceipt(t *testing.T) {
+	f, a, cycle, run := hostCycle(t)
+	ctx := context.Background()
+	host := "boards-api.greenhouse.io"
+	if err := f.client.redis.Set(ctx, "host_fail:"+host, "3", time.Hour).Err(); err != nil {
+		t.Fatal(err)
+	}
+	result, err := cycle.FinishSuccess(ctx, GreenhouseInventorySummary{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.observer.Exec(ctx, "UPDATE job_board SET next_check_at=next_check_at+interval '1 hour' WHERE id=$1::uuid", f.task.ID); err != nil {
+		t.Fatal(err)
+	}
+	err = a.RecordGreenhouseHostSuccess(ctx, run, result.Receipt, GreenhouseHostObservation{Hosts: []string{host}})
+	if !errors.Is(err, ErrAuthorityLost) || AuthorityLossReason(err) != "receipt" || !IsClaimLocalAuthorityLoss(err) {
+		t.Fatal("stale host outcome was not rejected as a claim-local receipt", err)
+	}
+	if failures := f.client.redis.Get(ctx, "host_fail:"+host).Val(); failures != "3" {
+		t.Fatal("stale receipt changed shared host accounting")
+	}
+}
+
 func TestRealOwnedHostStaleOutcomeGuard(t *testing.T) {
 	ctx := context.Background()
 	// A late run must be rejected before advancing its host.

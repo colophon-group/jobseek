@@ -186,12 +186,17 @@ func TestSource304PrunesOrphansAndLockExcludesSecondRun(t *testing.T) {
 	}
 }
 func TestInventoryURLTrustAndIdentity(t *testing.T) {
-	for _, u := range []string{"https://storage.stapply.ai/jobhive/v1/manifest.json", "https://storage.stapply.ai:00443/jobhive/v1/manifest.json"} {
+	for _, u := range []string{
+		defaultManifestURL,
+		"https://storage.stapply.ai/jobs/v1/companies.csv",
+		"https://storage.stapply.ai/jobhive/v1/manifest.json",
+		"https://storage.stapply.ai:00443/jobhive/v1/manifest.json",
+	} {
 		if e := trustedArtifactURL(u); e != nil {
 			t.Fatal("Python-compatible trusted URL refused", e)
 		}
 	}
-	for _, u := range []string{"https://user@storage.stapply.ai/jobhive/v1/a", "https://storage.stapply.ai:444/jobhive/v1/a", "http://storage.stapply.ai/jobhive/v1/a", "https://example.test/jobhive/v1/a", "https://storage.stapply.ai/other/a", "https://storage.stapply.ai/jobhive/v1/a#x"} {
+	for _, u := range []string{"https://user@storage.stapply.ai/jobhive/v1/a", "https://storage.stapply.ai:444/jobhive/v1/a", "http://storage.stapply.ai/jobhive/v1/a", "https://example.test/jobs/v1/a", "https://storage.stapply.ai/other/a", "https://storage.stapply.ai/jobs/v10/a", "https://storage.stapply.ai/jobhive/v1/a#x"} {
 		if trustedArtifactURL(u) == nil {
 			t.Fatal("untrusted URL admitted")
 		}

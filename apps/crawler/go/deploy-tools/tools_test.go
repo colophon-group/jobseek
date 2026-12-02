@@ -37,7 +37,7 @@ func TestPreflightPreservesOriginalRecoveryThresholds(t *testing.T) {
 }
 
 func TestPreflightQueriesAuthenticatedOriginAndRefusesIncompleteEvidence(t *testing.T) {
-	for _, mode := range []string{"healthy", "missing", "nonfinite", "redirect", "badjson", "multiscalar"} {
+	for _, mode := range []string{"healthy", "missing", "missing_volume", "ambiguous_volume", "nonfinite", "redirect", "badjson", "multiscalar"} {
 		t.Run(mode, func(t *testing.T) {
 			calls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -70,6 +70,14 @@ func TestPreflightQueriesAuthenticatedOriginAndRefusesIncompleteEvidence(t *test
 					rows = []any{map[string]any{"value": []any{1234, "NaN"}}}
 				case "multiscalar":
 					rows = append(rows, rows[0])
+				case "missing_volume":
+					if query.name == "data_free_ratio" {
+						rows = []any{}
+					}
+				case "ambiguous_volume":
+					if query.name == "data_free_ratio" {
+						rows = append(rows, rows[0])
+					}
 				}
 				json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"result": rows}})
 			}))
@@ -84,7 +92,26 @@ func TestPreflightQueriesAuthenticatedOriginAndRefusesIncompleteEvidence(t *test
 			if err != nil && strings.Contains(err.Error(), "fixture-password") {
 				t.Fatal("credential entered diagnostic")
 			}
+			if (mode == "missing_volume" || mode == "ambiguous_volume") && !strings.Contains(err.Error(), "data_free_ratio returned") {
+				t.Fatal("diagnostic omitted the failing safety check", err)
+			}
 		})
+	}
+}
+
+func TestPreflightFilesystemRatiosSelectOnlyCanonicalMounts(t *testing.T) {
+	queries := map[string]string{}
+	for _, check := range preflightQueries {
+		queries[check.name] = check.query
+	}
+	for name, mountpoint := range map[string]string{
+		"data_free_ratio":       "/mnt/HC_Volume_105256309",
+		"repository_free_ratio": "/mnt/jobseek-postgresql-backups",
+	} {
+		query := queries[name]
+		if strings.Count(query, `mountpoint="`+mountpoint+`"`) != 2 || strings.Contains(query, "max(") {
+			t.Fatal("filesystem ratio must match the canonical mount or fail closed", name)
+		}
 	}
 }
 
