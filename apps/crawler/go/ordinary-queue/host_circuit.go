@@ -375,7 +375,7 @@ func (a *Authority) RecordGreenhouseHostSuccess(ctx context.Context, run *Greenh
 		}
 		unscheduledDetail := run.claim.task.Kind == Scrape && due == nil && receipt.nextDue == nil && canonical == nil
 		if !unscheduledDetail && (due == nil || receipt.nextDue == nil || canonical == nil || !due.Equal(*receipt.nextDue) || !canonical.Equal(*due)) {
-			return ErrAuthorityLost
+			return receiptRejection
 		}
 		run.successDone = true
 		for host := range hosts {

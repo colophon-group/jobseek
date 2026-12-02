@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	queue "github.com/colophon-group/jobseek/apps/crawler/go/ordinary-queue"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -53,6 +54,58 @@ func TestRealCacheSnapshotRefusalDoesNotCancelUnrelatedWork(t *testing.T) {
 	if runtimeFatalError(rejected) || !runtimeFatalError(queue.ErrAuthorityLost) || !runtimeFatalError(errors.Join(rejected, ErrDrainTimeout)) {
 		t.Fatal("cache refusal suppressed global authority or unsafe-drain failure")
 	}
+	assertClaimLossKeepsOtherRunners(t, rejected)
+}
+
+func TestRealWriteFenceAndReceiptRefusalsDoNotCancelUnrelatedWork(t *testing.T) {
+	for _, reason := range []string{"write_fence", "receipt"} {
+		t.Run(reason, func(t *testing.T) {
+			f, authority, claim := independentDetailOwnedFixture(t, `{"scraper_type":"json-ld"}`, "", queue.Simple)
+			ctx := context.Background()
+			phase := "detail_terminal"
+			var rejected error
+			switch reason {
+			case "write_fence":
+				if _, err := f.pg.Exec(ctx, "DELETE FROM ordinary_worker_write_fence WHERE task_kind='scrape' AND task_id=$1::uuid", f.original); err != nil {
+					t.Fatal(err)
+				}
+				_, rejected = authority.Write(ctx, claim, true, func(context.Context, pgx.Tx) error {
+					t.Error("stale fence authorized a write")
+					return nil
+				})
+			case "receipt":
+				phase = "detail_settlement"
+				receipt, err := authority.Write(ctx, claim, true, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := tx.Exec(ctx, "UPDATE job_posting SET next_scrape_at=now()+interval '1 hour' WHERE id=$1::uuid", f.original)
+					return err
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Simulate a later canonical schedule change between the
+				// terminal commit and the attempted Redis acknowledgement.
+				if _, err := f.pg.Exec(ctx, "UPDATE job_posting SET next_scrape_at=next_scrape_at+interval '1 hour' WHERE id=$1::uuid", f.original); err != nil {
+					t.Fatal(err)
+				}
+				rejected = authority.Settle(ctx, claim, receipt)
+				var state string
+				if err := f.pg.QueryRow(ctx, "SELECT state FROM ordinary_worker_write_fence WHERE task_kind='scrape' AND task_id=$1::uuid", f.original).Scan(&state); err != nil || state != "completed" {
+					t.Fatal("refused settlement lost the completed receipt", err)
+				}
+			}
+			if !errors.Is(rejected, queue.ErrAuthorityLost) || queue.AuthorityLossReason(rejected) != reason {
+				t.Fatal("fixture did not produce the expected authority refusal", rejected)
+			}
+			if count, err := f.r.ZCard(ctx, "inflight:simple").Result(); err != nil || count != 1 {
+				t.Fatal("refused claim was acknowledged instead of left for recovery", err)
+			}
+			assertClaimLossKeepsOtherRunners(t, claimRunError(phase, rejected))
+		})
+	}
+}
+
+func assertClaimLossKeepsOtherRunners(t *testing.T, rejected error) {
+	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	c := fixtureLoopConfig()
@@ -79,7 +132,7 @@ func TestRealCacheSnapshotRefusalDoesNotCancelUnrelatedWork(t *testing.T) {
 			switch claimed {
 			case stale:
 				<-healthyStarted
-				return nil, claimRunError("settlement", rejected)
+				return nil, rejected
 			case healthy:
 				close(healthyStarted)
 				select {
@@ -101,7 +154,7 @@ func TestRealCacheSnapshotRefusalDoesNotCancelUnrelatedWork(t *testing.T) {
 	awaitRuntime(t, healthyDone)
 	stop()
 	if err := awaitRuntime(t, done); err != nil || m.tasks["authority_lost"] != 1 {
-		t.Fatal("one stale snapshot cancelled unrelated work or lost failure accounting", err)
+		t.Fatal("one refused claim cancelled unrelated work or lost failure accounting", err)
 	}
 }
 

@@ -298,15 +298,14 @@ wait:
 	}
 }
 
-// A changed cache snapshot fences one claim, including its writes and ACK.
-// Its next claim must pass fresh epoch/ownership/config checks. Keep unrelated
-// tasks alive instead of cancelling the process during registry publication.
-// All other authority loss and unsafe cancellation still terminate the worker.
+// A claim-local refusal leaves the attempt to the existing lease reaper.
+// Other runners can continue because each pop and write still verifies
+// process authority and the claim's own lease and SQL fence.
 func runtimeFatalError(err error) bool {
 	if errors.Is(err, queue.ErrConfiguration) || errors.Is(err, queue.ErrUnsupportedProfile) || errors.Is(err, ErrDrainTimeout) {
 		return true
 	}
-	return errors.Is(err, queue.ErrAuthorityLost) && queue.AuthorityLossReason(err) != "cache_snapshot"
+	return errors.Is(err, queue.ErrAuthorityLost) && !queue.IsClaimLocalAuthorityLoss(err)
 }
 
 // Nonfatal failures retain their attempts for recovery. Emit only the existing
