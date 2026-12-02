@@ -28,6 +28,8 @@ on:
           - all
           - typesense
           - cloudflared
+          - reduce-search-cache
+          - restore-search-cache
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -134,6 +136,8 @@ jobs:
           fi
           curl -fsS "http://127.0.0.1:18108/health" |
             python3 -c 'import json,sys; assert json.load(sys.stdin)["ok"] is True'
+          python3 deploy/typesense-host/set-search-cache.py "$root/typesense-server.ini" 256 --port 18108
+          python3 deploy/typesense-host/set-search-cache.py "$root/typesense-server.ini" 1000 --port 18108
           snapshot_body="$root/snapshot-response.json"
           if ! snapshot_status="$(
             curl --silent --show-error \
@@ -284,6 +288,7 @@ jobs:
             bash deploy/typesense-host/install-host.sh cloudflared
 
       - name: Verify protected host surface
+        if: inputs.component == 'all' || inputs.component == 'typesense' || inputs.component == 'cloudflared'
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         with:
           host: ${{ secrets.HETZNER_TYPESENSE_HOST }}
@@ -305,6 +310,27 @@ jobs:
             esac
             /usr/local/sbin/jobseek-verify-typesense-host-credentials \
               --component "${{ inputs.component }}"
+
+      - name: Adjust running Typesense search cache
+        if: inputs.component == 'reduce-search-cache' || inputs.component == 'restore-search-cache'
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
+        env:
+          JOBSEEK_TYPESENSE_HOST_DEPLOY_SHA: ${{ github.sha }}
+          TYPESENSE_CACHE_ACTION: ${{ inputs.component }}
+        with:
+          host: ${{ secrets.HETZNER_TYPESENSE_HOST }}
+          username: root
+          key: ${{ secrets.HETZNER_SSH_KEY }}
+          envs: JOBSEEK_TYPESENSE_HOST_DEPLOY_SHA,TYPESENSE_CACHE_ACTION
+          command_timeout: 6m
+          script: |
+            set -euo pipefail
+            case "$TYPESENSE_CACHE_ACTION" in
+              reduce-search-cache|restore-search-cache) ;;
+              *) exit 2 ;;
+            esac
+            cd /opt/jobseek-typesense-host
+            bash deploy/typesense-host/install-host.sh "$TYPESENSE_CACHE_ACTION"
 
       - name: Verify public tunnel behavior
         run: |

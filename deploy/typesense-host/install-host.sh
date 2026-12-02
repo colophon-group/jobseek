@@ -3,12 +3,12 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: $0 <all|typesense|cloudflared>" >&2
+  echo "Usage: $0 <all|typesense|cloudflared|reduce-search-cache|restore-search-cache>" >&2
 }
 
 COMPONENT="${1:-all}"
 case "$COMPONENT" in
-  all|typesense|cloudflared) ;;
+  all|typesense|cloudflared|reduce-search-cache|restore-search-cache) ;;
   *)
     usage
     exit 2
@@ -188,6 +188,27 @@ acquire_typesense_backup_locks() {
     echo "ERROR: a Typesense backup is active; host cutover did not quiesce it" >&2
     return 1
   fi
+}
+
+set_live_search_cache() {
+  local capacity=$1 before after
+  acquire_typesense_backup_locks
+  test -f "$STATE_DIR/deployed-sha"
+  test ! -e "$STATE_DIR/backup-contract-pending"
+  test "$(stat -c '%u:%g' "$TYPESENSE_CONFIG")" = 0:0
+  test "$(docker inspect --format '{{.Config.Image}}' typesense)" = "$TYPESENSE_IMAGE"
+  local identity='{{.Id}} {{.State.Pid}} {{.State.StartedAt}} {{.RestartCount}} {{.State.Running}}'
+  before="$(docker inspect --format "$identity" typesense)"
+  [[ "$before" == *' true' ]]
+  python3 "$REPO_ROOT/deploy/typesense-host/set-search-cache.py" "$TYPESENSE_CONFIG" "$capacity"
+  after="$(docker inspect --format "$identity" typesense)"
+  if [[ "$before" != "$after" ]]; then
+    echo "ERROR: Typesense generation changed during the cache update" >&2
+    return 1
+  fi
+  curl --fail --silent --max-time 5 http://127.0.0.1:8108/health |
+    python3 -c 'import json,sys; raise SystemExit(0 if json.load(sys.stdin).get("ok") is True else 1)'
+  echo "Typesense remained healthy on the same running generation"
 }
 
 typesense_backup_timer_state() {
@@ -847,6 +868,14 @@ case "$COMPONENT" in
     ;;
   cloudflared)
     install_cloudflared
+    ;;
+  reduce-search-cache)
+    set_live_search_cache 256
+    exit
+    ;;
+  restore-search-cache)
+    set_live_search_cache 1000
+    exit
     ;;
 esac
 
