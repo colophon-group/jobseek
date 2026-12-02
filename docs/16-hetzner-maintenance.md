@@ -1379,6 +1379,13 @@ stage-1/5/25 evidence gates, and emergency disable procedure are documented in
 
 ## Board Quarantine Recovery
 
+The host sampler refreshes the quarantine and phantom-posting counts at most
+once every 15 minutes using the existing partial active-posting index by board.
+`jobseek_crawler_board_integrity_snapshot_unixtime` records the age of the
+cached counts. A failed refresh reports through the `postgresql-board-integrity`
+probe without clearing database readiness or republishing stale counts. Core
+PostgreSQL, backup, and reconciliation telemetry retain their minute cadence.
+
 Ordinary monitor failures are recoverable. After five consecutive failures a
 configured board remains enabled with `board_status='quarantined'`; its
 `next_check_at` continues the exponential schedule capped at 24 hours. Redis

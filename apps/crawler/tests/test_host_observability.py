@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -776,7 +777,7 @@ def test_reconciliation_deployment_metrics_detect_and_recover_revision_state(
     assert "jobseek_cross_store_reconciliation_deployed_revision_mtime_seconds" in content
 
 
-def test_postgresql_probe_emits_capacity_and_durability_metrics(monkeypatch) -> None:
+def test_postgresql_probe_emits_capacity_and_durability_metrics(monkeypatch, tmp_path) -> None:
     class Result:
         returncode = 0
 
@@ -833,6 +834,7 @@ def test_postgresql_probe_emits_capacity_and_durability_metrics(monkeypatch) -> 
     lines: list[str] = []
 
     host._collect_postgresql_metrics(lines)
+    host._collect_postgresql_board_integrity_metrics(lines, tmp_path, now=1_800_000_000)
 
     content = "\n".join(lines)
     assert "jobseek_postgresql_ready 1" in content
@@ -884,7 +886,9 @@ def test_postgresql_probe_emits_capacity_and_durability_metrics(monkeypatch) -> 
     assert "jobseek_cross_store_reconciliation_stuck_runs 0.0" in content
 
 
-def test_postgresql_probe_tolerates_reconciliation_schema_not_deployed(monkeypatch) -> None:
+def test_postgresql_probe_tolerates_reconciliation_schema_not_deployed(
+    monkeypatch, tmp_path
+) -> None:
     class Result:
         returncode = 0
 
@@ -913,6 +917,7 @@ def test_postgresql_probe_tolerates_reconciliation_schema_not_deployed(monkeypat
     lines: list[str] = []
 
     host._collect_postgresql_metrics(lines)
+    host._collect_postgresql_board_integrity_metrics(lines, tmp_path, now=1_800_000_000)
 
     assert "jobseek_cross_store_reconciliation_schema_ready 0" in "\n".join(lines)
     assert "jobseek_crawler_board_quarantine_schema_ready 0" in "\n".join(lines)
@@ -953,6 +958,44 @@ def test_postgresql_probe_tolerates_pre_payload_reconciliation_schema(monkeypatc
     host._collect_postgresql_metrics(lines)
 
     assert "jobseek_cross_store_reconciliation_schema_ready 0" in "\n".join(lines)
+
+
+def test_postgresql_board_integrity_refresh_reuses_snapshot_and_bounds_retries(
+    monkeypatch, tmp_path
+) -> None:
+    calls = []
+
+    def collect_quarantine(lines, _container):
+        calls.append("quarantine")
+        lines.append("jobseek_crawler_quarantine_active_postings 3")
+
+    def collect_phantom(lines, _container):
+        calls.append("phantom")
+        if calls.count("phantom") > 1:
+            raise host.ProbeError("query failed")
+        lines.append("jobseek_crawler_phantom_active_postings 2")
+
+    monkeypatch.setattr(host, "_collect_board_quarantine_metrics", collect_quarantine)
+    monkeypatch.setattr(host, "_collect_phantom_active_metrics", collect_phantom)
+    first = time.time()
+    snapshot = []
+    host._collect_postgresql_board_integrity_metrics(snapshot, tmp_path, now=first)
+    assert f"jobseek_crawler_board_integrity_snapshot_unixtime {int(first)}" in snapshot
+
+    replayed = []
+    host._collect_postgresql_board_integrity_metrics(replayed, tmp_path, now=first + 60)
+    assert replayed == snapshot
+    assert calls == ["quarantine", "phantom"]
+
+    refresh_due = first + host.POSTGRES_BOARD_INTEGRITY_REFRESH_SECONDS + 60
+    for delay, reason in ((0, "query failed"), (60, "snapshot unavailable")):
+        stale = []
+        with pytest.raises(host.ProbeError, match=reason):
+            host._collect_postgresql_board_integrity_metrics(
+                stale, tmp_path, now=refresh_due + delay
+            )
+        assert stale == []
+    assert calls == ["quarantine", "phantom", "quarantine", "phantom"]
 
 
 def test_postgresql_shared_memory_probe_emits_configured_and_live_capacity(

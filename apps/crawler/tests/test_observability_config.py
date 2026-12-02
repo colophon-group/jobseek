@@ -388,6 +388,9 @@ def test_postgresql_backup_repository_alert_forecasts_cifs_exhaustion() -> None:
     assert 'fstype="cifs"' in rule["expr"]
     assert "< 0.35" in rule["expr"]
     assert "predict_linear" in rule["expr"]
+    assert "min_over_time" in rule["expr"]
+    assert "}[24h]" in rule["expr"]
+    assert ")[7d:6h]" in rule["expr"]
     assert "7 * 24 * 60 * 60" in rule["expr"]
     assert rule["for"] == "3m"
     assert rule["labels"]["severity"] == "critical"

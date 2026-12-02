@@ -4,6 +4,55 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
+  - name: daily WAL growth and expiration do not predict repository exhaustion
+    interval: 4h
+    input_series:
+      - series: &postgresql_repository_available 'node_filesystem_avail_bytes{job="integrations/unix",host_role="postgresql",instance="jobseek-postgresql",fstype="cifs",mountpoint="/mnt/jobseek-postgresql-backups"}'
+        values: '900-85x5 900-85x5 900-85x5 900-85x5 900-85x5 900-85x5 900-85x5 900-85x5'
+      - series: &postgresql_repository_size 'node_filesystem_size_bytes{job="integrations/unix",host_role="postgresql",instance="jobseek-postgresql",fstype="cifs",mountpoint="/mnt/jobseek-postgresql-backups"}'
+        values: '1000x47'
+    alert_rule_test:
+      - eval_time: 7d20h4m
+        alertname: PostgreSQLBackupRepositoryHeadroomLow
+        exp_alerts: []
+
+  - name: persistent decline predicts repository exhaustion above the free-space floor
+    interval: 4h
+    input_series:
+      - series: *postgresql_repository_available
+        values: '1500-18x47'
+      - series: *postgresql_repository_size
+        values: '1600x47'
+    alert_rule_test:
+      - eval_time: 7d20h4m
+        alertname: PostgreSQLBackupRepositoryHeadroomLow
+        exp_alerts: &postgresql_repository_alert
+          - exp_labels:
+              owner: codex-error-review
+              page: production
+              route: codex-daily
+              service: postgresql-backup
+              severity: critical
+            exp_annotations:
+              summary: PostgreSQL backup repository is consuming its safety margin
+              description: |
+                The encrypted repository is below 35% free or its daily low-water
+                trend projects exhaustion within seven days. Verify that bounded
+                archive retention is expiring obsolete WAL before the data Volume fills.
+              runbook: https://github.com/colophon-group/jobseek/blob/main/docs/19-data-backup-recovery.md#postgresql-backup-operation
+
+  - name: repository below 35 percent free alerts without forecast history
+    interval: 1m
+    input_series:
+      - series: *postgresql_repository_available
+        values: '300x7'
+      - series: *postgresql_repository_size
+        values: '1000x7'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PostgreSQLBackupRepositoryHeadroomLow
+        exp_alerts: *postgresql_repository_alert
+
   - name: active running timer does not raise a unit alert
     interval: 1m
     input_series:

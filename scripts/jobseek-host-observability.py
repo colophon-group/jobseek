@@ -32,6 +32,7 @@ DEFAULT_CODEX_ERROR_REVIEW_STATUS = Path("/srv/jobseek-codex/inputs/error-review
 DEFAULT_TYPESENSE_SNAPSHOT_ROOT = Path("/mnt/jobseek-typesense-backup")
 REDIS_CAPACITY_CACHE_MAX_AGE_SECONDS = 6 * 60 * 60
 REDIS_CAPACITY_RETRY_SECONDS = 6 * 60 * 60
+POSTGRES_BOARD_INTEGRITY_REFRESH_SECONDS = 15 * 60
 POSTGRES_EMERGENCY_RESERVE_NAME = ".jobseek-postgresql-emergency-reserve"
 POSTGRES_EMERGENCY_RESERVE_BYTES = 2_147_483_648
 WEB_POSTGRES_HELPER_IMAGE = (
@@ -1005,11 +1006,14 @@ SELECT
   count(*) FILTER (WHERE jb.board_status = 'quarantined'),
   COALESCE(max(extract(epoch FROM now() - jb.quarantined_at))
     FILTER (WHERE jb.board_status = 'quarantined'), 0),
-  (SELECT count(*)
-   FROM job_posting jp
-   JOIN job_board owner ON owner.id = jp.board_id
-   WHERE jp.is_active = true
-     AND owner.board_status = 'quarantined'),
+  (SELECT COALESCE(sum(postings.active_count), 0)
+   FROM job_board owner
+   CROSS JOIN LATERAL (
+     SELECT count(*) AS active_count
+     FROM job_posting jp
+     WHERE jp.board_id = owner.id AND jp.is_active
+   ) postings
+   WHERE owner.board_status = 'quarantined'),
   COALESCE(sum(jb.recovery_count), 0)
 FROM job_board jb;
 """.strip()
@@ -1046,13 +1050,17 @@ FROM job_board jb;
 
 PHANTOM_ACTIVE_STATS_SQL = """
 SELECT
-  count(DISTINCT jb.id),
-  count(jp.id),
-  COALESCE(max(extract(epoch FROM now() - jp.updated_at)), 0)
-FROM job_posting jp
-JOIN job_board jb ON jb.id = jp.board_id
-WHERE jp.is_active = true
-  AND jb.board_status IN ('disabled', 'gone');
+  count(*) FILTER (WHERE postings.active_count > 0),
+  COALESCE(sum(postings.active_count), 0),
+  COALESCE(max(postings.oldest_seconds), 0)
+FROM job_board jb
+CROSS JOIN LATERAL (
+  SELECT count(*) AS active_count,
+         max(extract(epoch FROM now() - jp.updated_at)) AS oldest_seconds
+  FROM job_posting jp
+  WHERE jp.board_id = jb.id AND jp.is_active
+) postings
+WHERE jb.board_status IN ('disabled', 'gone');
 """.strip()
 
 
@@ -1153,6 +1161,36 @@ def _collect_phantom_active_metrics(lines: list[str], container: str) -> None:
             _metric("jobseek_crawler_phantom_active_oldest_seconds", oldest_seconds),
         )
     )
+
+
+def _collect_postgresql_board_integrity_metrics(
+    lines: list[str], state_dir: Path, *, now: float
+) -> None:
+    """Bound indexed posting counts independently of core readiness probes."""
+    cache = state_dir / "postgresql-board-integrity.prom"
+    try:
+        age = now - cache.stat().st_mtime
+        if 0 <= age < POSTGRES_BOARD_INTEGRITY_REFRESH_SECONDS:
+            cached = cache.read_text(encoding="utf-8").splitlines()
+            if cached:
+                lines.extend(cached)
+                return
+    except FileNotFoundError:
+        pass
+
+    attempt = state_dir / "postgresql-board-integrity-attempt.json"
+    last_attempt = _load_cursor(attempt, now=now).get("postgresql", 0)
+    if last_attempt and now - last_attempt < POSTGRES_BOARD_INTEGRITY_REFRESH_SECONDS:
+        raise ProbeError("PostgreSQL board-integrity snapshot unavailable after failed refresh")
+
+    # Persist the attempt before the SQL so a failed run cannot retry on every tick.
+    _write_cursor(attempt, {"postgresql": now})
+    fresh: list[str] = []
+    _collect_board_quarantine_metrics(fresh, "postgres")
+    _collect_phantom_active_metrics(fresh, "postgres")
+    fresh.append(_metric("jobseek_crawler_board_integrity_snapshot_unixtime", int(now)))
+    _atomic_write(cache, "\n".join(fresh) + "\n")
+    lines.extend(fresh)
 
 
 def _collect_postgresql_shared_memory_metrics(lines: list[str], container: str) -> None:
@@ -1285,9 +1323,7 @@ def _collect_postgresql_metrics(lines: list[str], container: str = "postgres") -
                 "PostgreSQL connection owner query returned a non-numeric value"
             ) from exc
 
-    _collect_board_quarantine_metrics(lines, container)
     _collect_board_gone_metrics(lines, container)
-    _collect_phantom_active_metrics(lines, container)
 
     schema_columns = _postgresql_query(container, RECONCILIATION_SCHEMA_SQL)
     schema_ready = int(schema_columns == "2")
@@ -1684,7 +1720,15 @@ def collect(
         ("alloy", lambda: _collect_alloy_metrics(role, lines)),
     ]
     if role == "postgresql":
-        probes.append(("postgresql", lambda: _collect_postgresql_metrics(lines)))
+        probes.extend(
+            (
+                ("postgresql", lambda: _collect_postgresql_metrics(lines)),
+                (
+                    "postgresql-board-integrity",
+                    lambda: _collect_postgresql_board_integrity_metrics(lines, state_dir, now=now),
+                ),
+            )
+        )
     elif role == "typesense":
         probes.extend(
             (
