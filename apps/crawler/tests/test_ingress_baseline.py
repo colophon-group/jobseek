@@ -961,7 +961,7 @@ def test_ingress_workflow_pins_every_role_specific_connection() -> None:
     transport = INGRESS_TRANSPORT.read_text(encoding="utf-8")
     combined = workflow + transport
 
-    assert workflow.count("bash deploy/networking/run-remote.sh") == 21
+    assert workflow.count("bash deploy/networking/run-remote.sh") == 22
     assert "secrets[" not in workflow
     assert "&& secrets." not in workflow
     assert "appleboy/" not in combined
@@ -977,7 +977,7 @@ def test_ingress_workflow_pins_every_role_specific_connection() -> None:
 
     for host_secret, known_hosts_secret, expected_connections in (
         ("HETZNER_HOST", "HETZNER_CRAWLER_KNOWN_HOSTS", 7),
-        ("HETZNER_POSTGRES_HOST", "HETZNER_BACKUP_KNOWN_HOSTS", 8),
+        ("HETZNER_POSTGRES_HOST", "HETZNER_BACKUP_KNOWN_HOSTS", 9),
         ("HETZNER_TYPESENSE_HOST", "HETZNER_TYPESENSE_KNOWN_HOSTS", 6),
     ):
         assert (
@@ -993,7 +993,7 @@ def test_ingress_workflow_pins_every_role_specific_connection() -> None:
         for block in workflow.split("      - name:")[1:]
         if "bash deploy/networking/run-remote.sh" in block
     ]
-    assert len(remote_steps) == 21
+    assert len(remote_steps) == 22
     role_mappings = {
         "crawler": ("HETZNER_HOST", "HETZNER_CRAWLER_KNOWN_HOSTS"),
         "postgresql": ("HETZNER_POSTGRES_HOST", "HETZNER_BACKUP_KNOWN_HOSTS"),
@@ -1021,7 +1021,7 @@ def test_feed_role_install_uses_merged_main_and_verified_postgresql_transport() 
     )
     assert "TARGET_HOST: ${{ secrets.HETZNER_POSTGRES_HOST }}" in job
     assert "SSH_KNOWN_HOSTS: ${{ secrets.HETZNER_BACKUP_KNOWN_HOSTS }}" in job
-    assert "install-feed-role|audit-feed-role)" in transport
+    assert "install-feed-role|audit-feed-role|" in transport
     assert "justup-feed-readonly-role.py" in transport
     assert "verify-stage" in transport
     assert transport.index("--require-enforced") < transport.index(

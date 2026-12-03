@@ -12,6 +12,11 @@ on:
           - apply
           - install-feed-role
           - audit-feed-role
+          - mount-cold
+      cold_min_available_bytes:
+        description: Measured minimum free bytes required for the PostgreSQL cold mount
+        required: false
+        type: string
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -64,6 +69,7 @@ jobs:
             tests/test_justup_feed_role_postgres.py -q
 
   control-plane-audit:
+    if: ${{ inputs.action != 'mount-cold' }}
     needs: validate
     runs-on: ubuntu-latest
     environment: production
@@ -484,6 +490,49 @@ jobs:
           rollback=0
           trap - EXIT
           rm -f "$state"
+
+  mount-postgresql-cold-storage:
+    if: ${{ github.ref == 'refs/heads/main' && inputs.action == 'mount-cold' }}
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Derive the private addresses from read-only inventory
+        env:
+          HETZNER_API_TOKEN: ${{ secrets.HETZNER_API_TOKEN }}
+          HETZNER_CRAWLER_HOST: ${{ secrets.HETZNER_HOST }}
+          HETZNER_POSTGRES_HOST: ${{ secrets.HETZNER_POSTGRES_HOST }}
+          HETZNER_TYPESENSE_HOST: ${{ secrets.HETZNER_TYPESENSE_HOST }}
+          COLD_MIN_AVAILABLE_BYTES: ${{ inputs.cold_min_available_bytes }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$COLD_MIN_AVAILABLE_BYTES" =~ ^[1-9][0-9]{0,14}$ ]]; then
+            echo "mount-cold requires a measured cold_min_available_bytes value" >&2
+            exit 2
+          fi
+          python3 scripts/manage-hetzner-ingress.py audit \
+            --state "${RUNNER_TEMP}/unused-firewall-state.json" \
+            --github-env "$GITHUB_ENV"
+      - name: Attach the reviewed PostgreSQL cold mount
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.HETZNER_SSH_KEY }}
+          TARGET_HOST: ${{ secrets.HETZNER_POSTGRES_HOST }}
+          SSH_KNOWN_HOSTS: ${{ secrets.HETZNER_BACKUP_KNOWN_HOSTS }}
+          COLD_MIN_AVAILABLE_BYTES: ${{ inputs.cold_min_available_bytes }}
+        run: >-
+          bash deploy/networking/run-remote.sh
+          mount-cold
+          postgresql
+          "$GITHUB_SHA"
+          "$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          "$JOBSEEK_CRAWLER_PRIVATE_IP"
+          "$JOBSEEK_POSTGRES_PRIVATE_IP"
+          "$COLD_MIN_AVAILABLE_BYTES"
 
   feed-role-maintenance:
     if: ${{ inputs.action == 'install-feed-role' || inputs.action == 'audit-feed-role' }}
