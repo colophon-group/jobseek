@@ -190,7 +190,7 @@ func richProfileMetadata(config map[string]string) (map[string]json.RawMessage, 
 		for _, key := range []string{"delist_threshold", "drop_threshold", "blast_radius_floor"} {
 			allowed[key] = true
 		}
-		for _, key := range []string{"path", "fields", "source", "pagination", "sitemap_url", "url_template", "rescrape_policy", "strict_path", "request_headers", "expected_page_title", "url_allowlist", "source_identity", "include_item_values", "url_transform", "browser_expression", "slug_fields", "total", "render", "timeout", "enrich", "require_item_values", "expected_hiring_organization", "wait", "stealth", "base_salary", "board_gone_statuses", "proxy", "skip_ssl", "ssl_verify", "actions"} {
+		for _, key := range []string{"path", "fields", "source", "pagination", "sitemap_url", "url_template", "rescrape_policy", "strict_path", "request_headers", "expected_page_title", "url_allowlist", "job_filter", "source_identity", "include_item_values", "url_transform", "browser_expression", "slug_fields", "total", "render", "timeout", "enrich", "require_item_values", "expected_hiring_organization", "wait", "stealth", "base_salary", "board_gone_statuses", "proxy", "skip_ssl", "ssl_verify", "actions"} {
 			allowed[key] = true
 		}
 	case "jobylon":
