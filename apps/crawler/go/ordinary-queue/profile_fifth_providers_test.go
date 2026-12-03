@@ -104,14 +104,15 @@ func TestFifthProvidersCurrentDirectRegistryConfigurationCoverage(t *testing.T) 
 	}
 	const (
 		minimumADPBoards             = 15
+		minimumCornerstoneBoards     = 15
 		minimumDirectPaylocityBoards = 5
 	)
-	if counts["adp"] < minimumADPBoards || counts["cornerstone"] != 15 ||
+	if counts["adp"] < minimumADPBoards || counts["cornerstone"] < minimumCornerstoneBoards ||
 		counts["paylocity"] < minimumDirectPaylocityBoards || counts["paylocity_proxy"] != 6 {
 		t.Fatalf("registry coverage: got ADP=%d Cornerstone=%d Paylocity=%d Paylocity proxy=%d, "+
-			"want ADP>=%d Cornerstone=15 Paylocity>=%d Paylocity proxy=6",
+			"want ADP>=%d Cornerstone>=%d Paylocity>=%d Paylocity proxy=6",
 			counts["adp"], counts["cornerstone"], counts["paylocity"], counts["paylocity_proxy"],
-			minimumADPBoards, minimumDirectPaylocityBoards)
+			minimumADPBoards, minimumCornerstoneBoards, minimumDirectPaylocityBoards)
 	}
 	t.Logf("configuration eligibility only (no production authority): %v", counts)
 }

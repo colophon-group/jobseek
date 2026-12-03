@@ -22,10 +22,17 @@ func TestUnifrCurrentRegistryFixedSourcesAndBoundedResources(t *testing.T) {
 	}
 	count := 0
 	for _, row := range rows[1:] {
-		if row[head["monitor_type"]] != "unifr" {
-			continue
+		boardURL, monitor := row[head["board_url"]], row[head["monitor_type"]]
+		metadata := row[head["monitor_config"]]
+		if monitor != "unifr" {
+			if monitor != "dom" || row[head["company_slug"]] != "university-of-fribourg" ||
+				row[head["board_slug"]] != "university-of-fribourg-law" || row[head["scraper_type"]] != "pdf" {
+				continue
+			}
+			// Check the fixed parser's Law resource scope after the board switches to DOM.
+			metadata = `{"source":"law"}`
 		}
-		o, err := UnifrOptionsFromMetadata(row[head["board_url"]], row[head["monitor_config"]])
+		o, err := UnifrOptionsFromMetadata(boardURL, metadata)
 		if err != nil || !o.ResourceMatches(o.URL) {
 			t.Fatal(row[head["board_slug"]], err, o)
 		}
@@ -34,7 +41,7 @@ func TestUnifrCurrentRegistryFixedSourcesAndBoundedResources(t *testing.T) {
 				t.Fatal("foreign resource admitted", row[head["board_slug"]], foreign)
 			}
 		}
-		if _, err := UnifrOptionsFromMetadata(o.URL+"?changed=1", row[head["monitor_config"]]); err == nil {
+		if _, err := UnifrOptionsFromMetadata(o.URL+"?changed=1", metadata); err == nil {
 			t.Fatal("fixed source rewritten")
 		}
 		if o.Kind == "central" && (!o.ResourceMatches(UnifrCentralDE) || !o.ResourceMatches(UnifrDetailRoot+"/fr/1911") || !o.ResourceMatches(UnifrDetailRoot+"/de/1911")) {
