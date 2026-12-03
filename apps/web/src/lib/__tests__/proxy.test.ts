@@ -558,6 +558,10 @@ describe("missing-resource HTTP boundary", () => {
 describe("Explore PPR shell normalization", () => {
   const obsoleteActionId = "7ffac6a500b0410a78dcf5f6a75ea0d2253b635222";
 
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("rewrites query-bearing HTML documents to the locale shell", async () => {
     const request = new NextRequest(
       "http://localhost/en/explore?q=python&wm=remote",
@@ -582,6 +586,20 @@ describe("Explore PPR shell normalization", () => {
 
     expect(response.headers.get("x-middleware-rewrite")).toBeNull();
     expect(response.headers.get("x-middleware-next")).toBe("1");
+  });
+
+  it("serves filtered Explore documents directly behind the Cloudflare tunnel", async () => {
+    vi.stubEnv("JOBSEEK_WEB_ORIGIN", "cloudflare_tunnel");
+    const request = new NextRequest(
+      "https://127.0.0.1:3000/en/explore?q=engineer",
+      { headers: { accept: "text/html", "x-forwarded-proto": "https" } },
+    );
+
+    const response = await proxy(request);
+
+    expect(response.headers.get("x-middleware-rewrite")).toBeNull();
+    expect(response.headers.get("x-middleware-next")).toBe("1");
+    expect(request.nextUrl.search).toBe("?q=engineer");
   });
 
   it("preserves RSC navigation queries", async () => {

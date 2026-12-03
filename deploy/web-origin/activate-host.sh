@@ -8,6 +8,9 @@ test "$(node -p 'JSON.parse(require("node:fs").readFileSync("/etc/jobseek-web/ca
 systemctl is-active --quiet jobseek-web@candidate.service
 curl --silent --show-error --max-time 5 --output /dev/null \
   --header 'Host: jseek.co' --header 'X-Forwarded-Proto: https' --fail http://127.0.0.1:3001/en/sign-in
+curl --silent --show-error --max-time 10 --output /dev/null \
+  --header 'Host: jseek.co' --header 'X-Forwarded-Proto: https' --header 'Accept: text/html' --fail \
+  'http://127.0.0.1:3001/en/explore?q=engineer'
 
 previous="$(mktemp /run/jobseek-web-previous.XXXXXXXX)"
 had_previous=0
@@ -35,7 +38,10 @@ systemctl restart jobseek-web@production.service
 healthy=0
 for _ in {1..30}; do
   if curl --silent --show-error --max-time 5 --output /dev/null \
-    --header 'Host: jseek.co' --header 'X-Forwarded-Proto: https' --fail http://127.0.0.1:3000/en/sign-in; then
+    --header 'Host: jseek.co' --header 'X-Forwarded-Proto: https' --fail http://127.0.0.1:3000/en/sign-in &&
+    curl --silent --show-error --max-time 10 --output /dev/null \
+      --header 'Host: jseek.co' --header 'X-Forwarded-Proto: https' --header 'Accept: text/html' --fail \
+      'http://127.0.0.1:3000/en/explore?q=engineer'; then
     healthy=1
     break
   fi
