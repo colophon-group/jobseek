@@ -13,6 +13,7 @@ from pathlib import Path
 import fcntl
 import os
 import re
+import secrets
 import shutil
 import signal
 import stat
@@ -26,11 +27,13 @@ ROOT = Path("/var/lib/jobseek-backup/postgresql")
 HOST_FLOOR = 12 * GIB
 MEMORY_FLOOR = 900 * 2**20
 RESTORE_TIMEOUT_SECONDS = 4 * 60 * 60
+RESTORE_TERM_GRACE_SECONDS = 30
+RESTORE_OWNER_LABEL = "org.jobseek.postgresql.restore-run"
 
 
-def run(*arguments, check=True):
+def run(*arguments, check=True, timeout=30):
     result = subprocess.run(
-        arguments, check=check, capture_output=True, text=True, timeout=30,
+        arguments, check=check, capture_output=True, text=True, timeout=timeout,
     )
     return result.stdout.strip()
 
@@ -56,15 +59,53 @@ def interrupt(_number, _frame):
 
 
 def stop(child):
-    if child is not None and child.poll() is None:
+    if child.poll() is not None:
+        return
+    # The leader is the nested Bash and its foreground Docker CLI shares this
+    # process group. Signalling only the Bash can leave its traps deferred.
+    with suppress(ProcessLookupError):
+        os.killpg(child.pid, signal.SIGTERM)
+    try:
+        child.wait(timeout=RESTORE_TERM_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
         with suppress(ProcessLookupError):
-            child.terminate()
-        try:
-            child.wait(timeout=75)
-        except subprocess.TimeoutExpired:
-            with suppress(ProcessLookupError):
-                child.kill()
-            child.wait(timeout=15)
+            os.killpg(child.pid, signal.SIGKILL)
+        child.wait(timeout=15)
+
+
+def owned_containers(run_id):
+    listing = run(
+        "/usr/bin/docker", "container", "ls", "--all", "--no-trunc",
+        "--filter", f"label={RESTORE_OWNER_LABEL}={run_id}",
+        "--format", "{{.ID}} {{.Names}}", timeout=10,
+    )
+    expected_names = {
+        f"jobseek-postgresql-restore-{run_id}", f"jobseek-postgresql-restore-load-{run_id}"
+    }
+    result = []
+    for line in listing.splitlines():
+        fields = line.split()
+        require(
+            len(fields) == 2 and re.fullmatch(r"[a-f0-9]{64}", fields[0])
+            and fields[1] in expected_names,
+            "Cannot attest an isolated restore container",
+        )
+        result.append(fields[0])
+    return result
+
+
+def remove_owned_containers(run_id):
+    # A Docker CLI exit does not establish that its daemon removed the
+    # container. Verify the exact run's resources before touching the loop.
+    for _ in range(3):
+        containers = owned_containers(run_id)
+        if not containers:
+            return
+        with suppress(subprocess.TimeoutExpired):
+            run("/usr/bin/docker", "container", "rm", "--force", *containers, check=False, timeout=10)
+        time.sleep(1)
+    require(not owned_containers(run_id), "Isolated restore containers remain; retaining compressed scratch")
+
 
 
 def wait_for_restore(child):
@@ -114,9 +155,20 @@ def restore_compressed(arguments):
     require(root_free() > 48 * GIB, "Insufficient physical root space for compressed restore")
     require(memory_free() >= 5 * GIB and (os.cpu_count() or 0) >= 4, "Insufficient host capacity for compressed restore")
     os.umask(0o077)
+    launching = False
+    interrupted = False
+
+    def request_cancel(number, frame):
+        nonlocal interrupted
+        if launching:
+            interrupted = True
+        else:
+            interrupt(number, frame)
+
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(signum, interrupt)
-    work = Path(tempfile.mkdtemp(prefix="compressed-restore-", dir=ROOT))
+        signal.signal(signum, request_cancel)
+    run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + str(secrets.randbits(64))
+    work = Path(tempfile.mkdtemp(prefix=f"compressed-restore-{run_id}-", dir=ROOT))
     backing = work / "scratch.btrfs"
     mountpoint = work / "volume"
     loop = None
@@ -138,27 +190,39 @@ def restore_compressed(arguments):
         )
         scratch = mountpoint / "restore-drills"
         scratch.mkdir(mode=0o700)
-        child = subprocess.Popen(
-            ["/usr/bin/nice", "-n", "10", "/usr/bin/ionice", "-c", "2", "-n", "7", "/bin/bash", *arguments],
-            pass_fds=(lock_fd,),
-            env={
-                **os.environ,
-                "JOBSEEK_POSTGRES_RESTORE_DRILL_DIR": str(scratch),
-                "JOBSEEK_POSTGRES_RESTORE_PHYSICAL_DIR": str(ROOT),
-                "JOBSEEK_POSTGRES_RESTORE_KEEP_FAILED": "false",
-                "JOBSEEK_POSTGRES_RESTORE_LIMIT_CPU": "true",
-            },
-        )
+        launching = True
+        try:
+            child = subprocess.Popen(
+                ["/usr/bin/nice", "-n", "10", "/usr/bin/ionice", "-c", "2", "-n", "7", "/bin/bash", *arguments],
+                pass_fds=(lock_fd,),
+                start_new_session=True,
+                env={
+                    **os.environ,
+                    "JOBSEEK_POSTGRES_RESTORE_DRILL_DIR": str(scratch),
+                    "JOBSEEK_POSTGRES_RESTORE_PHYSICAL_DIR": str(ROOT),
+                    "JOBSEEK_POSTGRES_RESTORE_KEEP_FAILED": "false",
+                    "JOBSEEK_POSTGRES_RESTORE_LIMIT_CPU": "true",
+                    "JOBSEEK_POSTGRES_RESTORE_RUN_ID": run_id,
+                },
+            )
+        finally:
+            launching = False
+        if interrupted:
+            interrupt(None, None)
         wait_for_restore(child)
     finally:
         for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(signum, signal.SIG_IGN)
-        stop(child)
+        if child is not None:
+            stop(child)
+            remove_owned_containers(run_id)
         mounted = run("/usr/bin/findmnt", "-nro", "SOURCE", "--mountpoint", str(mountpoint), check=False)
         if mounted:
             require(mounted == loop, "Compressed restore mount changed during cleanup")
             run("/usr/bin/umount", str(mountpoint))
         require(not os.path.ismount(mountpoint), "Compressed restore mount remains after cleanup")
+        if child is not None:
+            require(not owned_containers(run_id), "Isolated restore containers reappeared; retaining compressed scratch")
         if loop is not None:
             run("/usr/sbin/losetup", "-d", loop)
         if backing.exists():
@@ -235,7 +299,12 @@ cpu_limit=()
 if [[ "${JOBSEEK_POSTGRES_RESTORE_LIMIT_CPU:-false}" == true ]]; then
   cpu_limit=(--cpus 1.0)
 fi
-RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)${RANDOM}"
+RUN_ID="${JOBSEEK_POSTGRES_RESTORE_RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)${RANDOM}}"
+owner_label=()
+if [[ -n "${JOBSEEK_POSTGRES_RESTORE_RUN_ID:-}" ]]; then
+  [[ "$RUN_ID" =~ ^[0-9]{8}T[0-9]{6}Z[0-9]{1,20}$ ]] || exit 2
+  owner_label=(--label "org.jobseek.postgresql.restore-run=$RUN_ID")
+fi
 CONTAINER="jobseek-postgresql-restore-${RUN_ID}"
 RESTORE_CONTAINER="jobseek-postgresql-restore-load-${RUN_ID}"
 DATA_DIR="$BASE_DIR/$RUN_ID"
@@ -399,6 +468,7 @@ docker run --rm \
   --network none \
   --memory "$RESTORE_MEMORY_LIMIT" \
   ${cpu_limit[@]+"${cpu_limit[@]}"} \
+  ${owner_label[@]+"${owner_label[@]}"} \
   --user 70:70 \
   --volume "$CONFIG_DIR:/etc/jobseek-backup:ro" \
   --volume "$CONFIG_DIR/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro" \
@@ -426,6 +496,7 @@ docker run --detach \
   --network none \
   --memory "$RESTORE_MEMORY_LIMIT" \
   ${cpu_limit[@]+"${cpu_limit[@]}"} \
+  ${owner_label[@]+"${owner_label[@]}"} \
   --restart no \
   --env PGDATA=/restore \
   --volume "$CONFIG_DIR:/etc/jobseek-backup:ro" \

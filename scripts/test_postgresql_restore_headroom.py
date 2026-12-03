@@ -5,7 +5,9 @@ from __future__ import annotations
 import importlib.util
 import os
 import shlex
+import signal
 import subprocess
+import time
 import sys
 import tempfile
 import unittest
@@ -160,6 +162,7 @@ exit 0
             "JOBSEEK_POSTGRES_BACKUP_CONFIG": str(config),
             "JOBSEEK_POSTGRES_RESTORE_DRILL_DIR": str(self.base),
             "TEST_MAP_LINK": cold_target,
+            "JOBSEEK_POSTGRES_RESTORE_RUN_ID": "20261118T010000Z729",
         }
         result = subprocess.run(
             ["bash", str(DRILL), "--tablespace-restore", "4096", "--backup-consistency", "20261118-010000F"],
@@ -174,6 +177,9 @@ exit 0
         self.assertEqual([args[1] for args in launches], ["--rm", "--detach"])
         binds = [args[args.index("--mount") + 1] for args in launches]
         self.assertEqual(binds[0], binds[1])
+        for phase in launches:
+            label = phase[phase.index("--label") + 1]
+            self.assertEqual(label, "org.jobseek.postgresql.restore-run=20261118T010000Z729")
         self.assertRegex(binds[0], rf"^type=bind,src={self.base}/[^,]+-cold,dst={cold_target}$")
         self.assertIn(f"--tablespace-map=jobseek_posting_archive={cold_target}", launches[0])
         self.assertIn("--type=immediate", launches[0])
@@ -355,7 +361,7 @@ class CompressedRestoreTests(unittest.TestCase):
                 loop = "/dev/loop17"
                 mounted = False
 
-                def fake_run(command, *args, check=True):
+                def fake_run(command, *args, check=True, timeout=30):
                     nonlocal mounted
                     path = Path(command)
                     events.append((path.name, *args))
@@ -393,10 +399,153 @@ class CompressedRestoreTests(unittest.TestCase):
                     self.assertEqual(popen.call_args.args[0][-len(args):], args)
                     env = popen.call_args.kwargs["env"]
                     self.assertEqual(popen.call_args.kwargs["pass_fds"], (9,))
+                    self.assertTrue(popen.call_args.kwargs["start_new_session"])
+                    self.assertRegex(env["JOBSEEK_POSTGRES_RESTORE_RUN_ID"], r"^\d{8}T\d{6}Z\d+$")
                     self.assertEqual(env["JOBSEEK_POSTGRES_RESTORE_PHYSICAL_DIR"], str(self.root))
                     self.assertEqual(env["JOBSEEK_POSTGRES_RESTORE_LIMIT_CPU"], "true")
                     detach = events.index(("losetup", "-d", loop))
                     self.assertEqual(events[detach + 1][0:2], ("losetup", "--list"))
+
+    def test_group_escalation_is_bounded_and_never_kills_only_the_leader(self):
+        child = Mock(pid=43000)
+        child.poll.return_value = None
+        child.wait.side_effect = [subprocess.TimeoutExpired("restore", 30), 137]
+        with patch("os.killpg") as killpg:
+            self.namespace["stop"](child)
+        self.assertEqual(
+            [item.args for item in killpg.call_args_list],
+            [(43000, signal.SIGTERM), (43000, signal.SIGKILL)],
+        )
+        self.assertEqual([item.kwargs for item in child.wait.call_args_list], [{"timeout": 30}, {"timeout": 15}])
+        child.terminate.assert_not_called()
+        child.kill.assert_not_called()
+
+    def test_pressure_and_outer_term_stop_foreground_and_verify_daemon_cleanup(self):
+        for cancel in ("pressure", "outer-term", "unverified-daemon"):
+            with self.subTest(cancel=cancel):
+                self.exercise_compressed_cancellation(cancel)
+
+    def exercise_compressed_cancellation(self, cancel):
+        signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+        old_handlers = {signum: signal.getsignal(signum) for signum in signals}
+        loop = "/dev/loop17"
+        container_id = "a" * 64
+        events = []
+        run_id = ""
+        child = None
+        mounted = False
+        containers_remain = True
+        real_popen = subprocess.Popen
+        stage = self.root / cancel
+        stage.mkdir(mode=0o700)
+        real_home = self.root
+        self.namespace["ROOT"] = stage
+        ready = stage / "foreground-ready"
+        cli_stopped = stage / "cli-stopped"
+        shell_cleaned = stage / "shell-cleaned"
+        cli = stage / "fake_docker.py"
+        cli.write_text(
+            "import os, signal\n"
+            "from pathlib import Path\n"
+            "def terminate(signum, frame):\n"
+            "    Path(os.environ['CLI_STOPPED']).touch()\n"
+            "    raise SystemExit(0)\n"
+            "signal.signal(signal.SIGTERM, terminate)\n"
+            "Path(os.environ['CLI_READY']).touch()\n"
+            "while True: signal.pause()\n"
+        )
+
+        def fake_run(command, *args, check=True, timeout=30):
+            nonlocal mounted, containers_remain
+            operation = (Path(command).name, *args)
+            events.append(operation)
+            if operation[0] == "losetup" and args[0] == "--find":
+                return loop
+            if operation[0] == "mount":
+                mounted = True
+            if operation[0] == "findmnt":
+                return loop if mounted else ""
+            if operation[0] == "umount":
+                (Path(args[0]) / "restore-drills").rmdir()
+                mounted = False
+            if operation[0:3] == ("docker", "container", "ls"):
+                self.assertIn(f"label=org.jobseek.postgresql.restore-run={run_id}", args)
+                if containers_remain:
+                    return f"{container_id} jobseek-postgresql-restore-load-{run_id}"
+            if operation[0:3] == ("docker", "container", "rm"):
+                self.assertEqual(args[-1], container_id)
+                self.assertTrue(cli_stopped.exists())
+                self.assertTrue(shell_cleaned.exists())
+                if cancel != "unverified-daemon":
+                    containers_remain = False
+            return ""
+
+        def launch(_arguments, *, start_new_session, pass_fds, env):
+            nonlocal child, run_id
+            run_id = env["JOBSEEK_POSTGRES_RESTORE_RUN_ID"]
+            child = real_popen(
+                [
+                    "bash", "-c", "trap 'touch \"$SHELL_CLEANED\"; exit 124' TERM; \"$1\" \"$2\"; exit 1",
+                    "_", sys.executable, str(cli),
+                ],
+                env={
+                    **env, "CLI_READY": str(ready), "CLI_STOPPED": str(cli_stopped),
+                    "SHELL_CLEANED": str(shell_cleaned),
+                },
+                start_new_session=start_new_session,
+            )
+            until = time.monotonic() + 5
+            while not ready.exists() and time.monotonic() < until:
+                time.sleep(0.01)
+            self.assertTrue(ready.exists())
+            if cancel == "outer-term":
+                # Cancel during Popen assignment. The wrapper keeps ownership
+                # until Popen returns and then forwards TERM to the exact group.
+                os.kill(os.getpid(), signal.SIGTERM)
+            else:
+                self.namespace["root_free"] = lambda: 11 * 2**30
+            return child
+
+        self.namespace["run"] = fake_run
+        failure = "remain" if cancel == "unverified-daemon" else (
+            "interrupted" if cancel == "outer-term" else "physical root reserve"
+        )
+        expected_error = InterruptedError if cancel == "outer-term" else RuntimeError
+        try:
+            with (
+                patch("os.geteuid", return_value=0),
+                patch("os.cpu_count", return_value=4),
+                patch("os.umask"),
+                patch("subprocess.Popen", side_effect=launch),
+                self.assertRaisesRegex(expected_error, failure),
+            ):
+                self.namespace["restore_compressed"](["/reviewed/drill", "exact-label"])
+            self.assertTrue(cli_stopped.exists())
+            self.assertTrue(shell_cleaned.exists())
+            daemon_cleanup = next(i for i, entry in enumerate(events) if entry[:3] == ("docker", "container", "rm"))
+            if cancel == "unverified-daemon":
+                self.assertTrue(list(stage.glob("*/scratch.btrfs")))
+                self.assertFalse(any(entry[0] == "umount" for entry in events))
+            else:
+                unmount = next(i for i, entry in enumerate(events) if entry[0] == "umount")
+                self.assertLess(daemon_cleanup, unmount)
+                self.assertFalse(list(stage.glob("*/scratch.btrfs")))
+        finally:
+            if child is not None and child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=5)
+            for signum, handler in old_handlers.items():
+                signal.signal(signum, handler)
+            self.namespace["ROOT"] = real_home
+            self.namespace["root_free"] = lambda: 60 * 2**30
+
+    def test_cleanup_rejects_an_unexpected_container_even_with_the_label(self):
+        command = Mock(return_value=f"{'a' * 64} postgres")
+        self.namespace["run"] = command
+        with self.assertRaisesRegex(RuntimeError, "Cannot attest"):
+            self.namespace["remove_owned_containers"]("20261118T010000Z729")
+        self.assertEqual(command.call_count, 1)
+        self.assertEqual(command.call_args.args[:3], ("/usr/bin/docker", "container", "ls"))
 
     def test_physical_pressure_interrupts_even_when_virtual_space_is_large(self):
         self.namespace["root_free"] = lambda: 11 * 2**30
