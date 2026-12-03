@@ -20,6 +20,7 @@ import stat
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Sequence
@@ -193,6 +194,10 @@ TYPESENSE_REVIEWED_MEMORY_POLICIES = frozenset(
 
 class BackupError(RuntimeError):
     """A backup command or validation failed safely."""
+
+
+class _TypesenseSnapshotHTTP500(BackupError):
+    """The snapshot endpoint explicitly returned HTTP 500."""
 
 
 def utc_now() -> datetime:
@@ -573,7 +578,16 @@ def _snapshot_request(url: str, api_key: str, snapshot_path: str) -> None:
         headers={"X-TYPESENSE-API-KEY": api_key},
     )
     try:
-        with urllib.request.urlopen(request, timeout=7_200) as response:  # noqa: S310
+        response = urllib.request.urlopen(request, timeout=7_200)  # noqa: S310
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        if exc.code == 500 and exc.geturl() == request.full_url:
+            raise _TypesenseSnapshotHTTP500("Typesense snapshot API returned HTTP 500") from exc
+        raise BackupError(f"Typesense snapshot API failed: HTTP {exc.code}") from exc
+    except Exception as exc:
+        raise BackupError(f"Typesense snapshot API failed: {redact(str(exc))}") from exc
+    try:
+        with response:
             body = response.read().decode("utf-8")
     except Exception as exc:
         raise BackupError(f"Typesense snapshot API failed: {redact(str(exc))}") from exc
@@ -674,7 +688,9 @@ def _directory_metadata(path: Path, description: str) -> os.stat_result:
     return metadata
 
 
-def _remove_typesense_packet(path: Path, description: str) -> None:
+def _remove_typesense_packet(
+    path: Path, description: str, *, owned_by: os.stat_result | None = None
+) -> None:
     """Remove one known packet without following a replaced directory entry."""
     try:
         metadata = path.lstat()
@@ -684,6 +700,13 @@ def _remove_typesense_packet(path: Path, description: str) -> None:
         raise BackupError(f"{description} is not inspectable") from exc
     if not stat.S_ISDIR(metadata.st_mode):
         raise BackupError(f"{description} is not a real directory")
+    if owned_by is not None and (
+        (metadata.st_dev, metadata.st_uid, metadata.st_gid)
+        != (owned_by.st_dev, owned_by.st_uid, owned_by.st_gid)
+        or not os.path.samestat(owned_by, _directory_metadata(path.parent, description + " parent"))
+        or path.is_mount()
+    ):
+        raise BackupError(f"{description} has an unsafe owner or device")
     try:
         shutil.rmtree(path)
     except OSError as exc:
@@ -2173,7 +2196,11 @@ def typesense_backup() -> dict[str, Any]:
         inventory_after: dict[str, Any] | None = None
         last_alias_error: BackupError | None = None
         selected_host_path: Path | None = None
-        for attempt in range(1, _TYPESENSE_ALIAS_STABILITY_ATTEMPTS + 1):
+        alias_failures = 0
+        snapshot_http_500_retries = 0
+        # Raft can replace its source snapshot during the external copy.
+        # Permit one extra POST for an explicit HTTP 500 on a fresh path.
+        for attempt in range(1, _TYPESENSE_ALIAS_STABILITY_ATTEMPTS + 2):
             attempt_name = f"{run_id}-attempt-{attempt}"
             container_path = f"{container_root}/.attempts/{attempt_name}"
             host_attempt_path = attempts_root / attempt_name
@@ -2184,7 +2211,37 @@ def typesense_backup() -> dict[str, Any]:
             except BackupError as exc:
                 last_alias_error = exc
             else:
-                _snapshot_request(url, api_key, container_path)
+                try:
+                    _snapshot_request(url, api_key, container_path)
+                except _TypesenseSnapshotHTTP500 as exc:
+                    _remove_typesense_packet(
+                        host_attempt_path,
+                        "failed Typesense snapshot attempt",
+                        owned_by=attempts_stat,
+                    )
+                    if snapshot_http_500_retries:
+                        raise BackupError(
+                            "Typesense snapshot API returned HTTP 500 after its one retry"
+                        ) from exc
+                    snapshot_http_500_retries += 1
+                    time.sleep(_TYPESENSE_ALIAS_STABILITY_RETRY_SECONDS)
+                    headroom = _validate_typesense_snapshot_staging(
+                        container, host_root, container_mount_root
+                    )
+                    if (
+                        not os.path.samestat(
+                            attempts_stat,
+                            _directory_metadata(attempts_root, "Typesense snapshot attempts root"),
+                        )
+                        or not os.path.samestat(
+                            run_stat, _directory_metadata(run_path, "Typesense snapshot run path")
+                        )
+                        or _typesense_local_snapshot_packets(staging_root) != [run_path]
+                    ):
+                        raise BackupError(
+                            "Typesense snapshot staging changed before HTTP 500 retry"
+                        ) from exc
+                    continue
                 try:
                     candidate_inventory = _typesense_inventory(url, api_key)
                 except BackupError as exc:
@@ -2204,8 +2261,10 @@ def typesense_backup() -> dict[str, Any]:
                         "Typesense aliases changed while the snapshot was being created"
                     )
             _remove_typesense_packet(host_attempt_path, "discarded Typesense snapshot attempt")
-            if attempt < _TYPESENSE_ALIAS_STABILITY_ATTEMPTS:
-                time.sleep(_TYPESENSE_ALIAS_STABILITY_RETRY_SECONDS)
+            alias_failures += 1
+            if alias_failures == _TYPESENSE_ALIAS_STABILITY_ATTEMPTS:
+                break
+            time.sleep(_TYPESENSE_ALIAS_STABILITY_RETRY_SECONDS)
         if inventory_after is None or selected_host_path is None:
             detail = redact(str(last_alias_error or "alias validation failed"))
             raise BackupError(
@@ -2288,6 +2347,7 @@ def typesense_backup() -> dict[str, Any]:
             "snapshot_local_copies_before": 0,
             "snapshot_local_copies_after_materialization": 1,
             "snapshot_peak_local_copies": 1,
+            "snapshot_http_500_retries": snapshot_http_500_retries,
             "staging_isolated": True,
             "staging_available_bytes_after_snapshot": usage_after_snapshot.free,
             "staging_required_bytes_after_snapshot": required_after_snapshot,
@@ -2295,9 +2355,8 @@ def typesense_backup() -> dict[str, Any]:
             **inventory_after,
         }
     finally:
-        # Attempts are removed synchronously before any retry. If the Snapshot
-        # API itself fails, its target is deliberately preserved because the
-        # server may have materialized data after the client lost the response.
+        # Attempts are removed synchronously before a retry. Preserve a packet
+        # after any other API failure because a lost response can hide a copy.
         remove_run_path = success
         if not success and not materialized:
             try:

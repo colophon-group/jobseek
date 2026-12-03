@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
 import subprocess
+import urllib.error
+import urllib.parse
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -1536,6 +1539,178 @@ def test_typesense_backup_preserves_an_ambiguous_snapshot_api_attempt(
     assert len(snapshot_paths) == 1
     preserved = tmp_path / "staging" / ".attempts" / Path(snapshot_paths[0]).name
     assert (preserved / "state.bin").is_file()
+
+
+@pytest.fixture
+def typesense_snapshot_http(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setenv("TYPESENSE_API_KEY", "test-key")
+    monkeypatch.setenv("RESTIC_REPOSITORY", "sftp:relative-repository")
+    monkeypatch.setenv("RESTIC_PASSWORD_FILE", "/root-only/password")
+    monkeypatch.setenv("RESTIC_SFTP_COMMAND", "ssh -i /root-only/key -p 23")
+    monkeypatch.setenv("TYPESENSE_SNAPSHOT_HOST_ROOT", str(tmp_path))
+    allow_test_typesense_headroom(monkeypatch)
+    monkeypatch.setattr(backup.time, "sleep", lambda *_: None)
+    calls: list[str] = []
+    paths: list[Path] = []
+    outcomes: list[str] = []
+    validate_staging = backup._validate_typesense_snapshot_staging
+
+    def validate(*args):
+        calls.append("headroom")
+        return validate_staging(*args)
+
+    def inventory(*_args):
+        calls.append("inventory")
+        return {
+            "aliases": {alias: f"{alias}_v1" for alias in backup._TYPESENSE_ALIASES},
+            "collection_documents": {alias: 1 for alias in backup._TYPESENSE_ALIASES},
+        }
+
+    def fake_urlopen(request, *, timeout):
+        calls.append("snapshot")
+        assert request.get_method() == "POST"
+        assert timeout == 7_200
+        url = urllib.parse.urlsplit(request.full_url)
+        assert url.path == "/operations/snapshot"
+        assert all(not path.exists() for path in paths)
+        name = Path(urllib.parse.parse_qs(url.query)["snapshot_path"][0]).name
+        attempt = tmp_path / "staging" / ".attempts" / name
+        paths.append(attempt)
+        outcome = outcomes.pop(0)
+        if outcome == "unsafe-500":
+            attempt.symlink_to(tmp_path, target_is_directory=True)
+        else:
+            attempt.mkdir(mode=0o700)
+            (attempt / "state.bin").write_bytes(b"snapshot")
+        if outcome == "success":
+            return io.BytesIO(b'{"success":true}')
+        if outcome == "timeout":
+            raise TimeoutError("snapshot timed out")
+        if outcome == "transport":
+            raise urllib.error.URLError("connection reset")
+        if outcome == "redirected-500":
+            raise urllib.error.HTTPError(
+                "http://127.0.0.1:8108/unrelated", 500, "server error", None, io.BytesIO()
+            )
+        code = 500 if outcome == "unsafe-500" else int(outcome)
+        raise urllib.error.HTTPError(request.full_url, code, "request failed", None, io.BytesIO())
+
+    def fake_run(argv, **_kwargs):
+        if argv[:2] == ["docker", "inspect"]:
+            return completed("true")
+        calls.append(argv[3])
+        if argv[3] == "snapshots":
+            return completed('[{"short_id":"abcdef12","time":"2026-12-03T21:00:00Z"}]')
+        return completed()
+
+    monkeypatch.setattr(backup, "_validate_typesense_snapshot_staging", validate)
+    monkeypatch.setattr(backup, "_typesense_inventory", inventory)
+    monkeypatch.setattr(backup.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(backup, "run_checked", fake_run)
+    return calls, paths, outcomes
+
+
+def test_typesense_backup_retries_explicit_http_500_with_a_fresh_checked_path(
+    typesense_snapshot_http, tmp_path: Path
+) -> None:
+    calls, paths, outcomes = typesense_snapshot_http
+    outcomes.extend(["500", "success"])
+
+    result = backup.execute_with_status("typesense", backup.typesense_backup, status_dir=tmp_path)
+
+    assert result["last_success_details"]["snapshot_http_500_retries"] == 1
+    assert result["repository_snapshot_id"] == "abcdef12"
+    assert result["snapshot_peak_local_copies"] == 1
+    assert calls == [
+        "headroom",
+        "inventory",
+        "snapshot",
+        "headroom",
+        "inventory",
+        "snapshot",
+        "inventory",
+        "backup",
+        "forget",
+        "check",
+        "snapshots",
+    ]
+    assert paths[0] != paths[1]
+    assert backup._typesense_local_snapshot_packets(tmp_path / "staging") == []
+
+
+def test_typesense_backup_records_failure_after_exhausting_http_500_retry(
+    typesense_snapshot_http, tmp_path: Path
+) -> None:
+    calls, paths, outcomes = typesense_snapshot_http
+    outcomes.extend(["500", "500"])
+    previous = {
+        "last_success_unix": 123,
+        "last_success_details": {"repository_snapshot_id": "previous"},
+    }
+    (tmp_path / "typesense.json").write_text(json.dumps(previous), encoding="utf-8")
+
+    with pytest.raises(backup.BackupError, match="HTTP 500 after its one retry"):
+        backup.execute_with_status("typesense", backup.typesense_backup, status_dir=tmp_path)
+
+    assert len(paths) == 2
+    assert "backup" not in calls
+    assert backup._typesense_local_snapshot_packets(tmp_path / "staging") == []
+    receipt = json.loads((tmp_path / "typesense.json").read_text(encoding="utf-8"))
+    assert receipt["success"] is False
+    assert receipt["last_success_details"] == previous["last_success_details"]
+    assert receipt["last_success_unix"] == 123
+    assert 'jobseek_backup_last_attempt_success{service="typesense"} 0' in (
+        tmp_path / "typesense.prom"
+    ).read_text(encoding="utf-8")
+
+
+def test_typesense_backup_cancels_http_500_retry_if_revalidation_fails(
+    typesense_snapshot_http, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls, paths, outcomes = typesense_snapshot_http
+    outcomes.append("500")
+    validate = backup._validate_typesense_snapshot_staging
+
+    def changed_headroom(*args):
+        if paths:
+            raise backup.BackupError("staging lacks headroom")
+        return validate(*args)
+
+    monkeypatch.setattr(backup, "_validate_typesense_snapshot_staging", changed_headroom)
+
+    with pytest.raises(backup.BackupError, match="staging lacks headroom"):
+        backup.typesense_backup()
+
+    assert calls == ["headroom", "inventory", "snapshot"]
+    assert backup._typesense_local_snapshot_packets(tmp_path / "staging") == []
+
+
+@pytest.mark.parametrize(
+    ("outcome", "error"),
+    [
+        ("timeout", "snapshot timed out"),
+        ("transport", "connection reset"),
+        ("401", "HTTP 401"),
+        ("503", "HTTP 503"),
+        ("redirected-500", "HTTP 500"),
+        ("unsafe-500", "not a real directory"),
+    ],
+)
+def test_typesense_backup_preserves_attempt_and_does_not_retry(
+    typesense_snapshot_http, outcome: str, error: str
+) -> None:
+    calls, paths, outcomes = typesense_snapshot_http
+    outcomes.append(outcome)
+
+    with pytest.raises(backup.BackupError, match=error):
+        backup.typesense_backup()
+
+    assert calls == ["headroom", "inventory", "snapshot"]
+    assert len(paths) == 1
+    if outcome == "unsafe-500":
+        assert paths[0].is_symlink()
+    else:
+        assert (paths[0] / "state.bin").read_bytes() == b"snapshot"
 
 
 def test_typesense_backup_fails_after_bounded_alias_retries(
