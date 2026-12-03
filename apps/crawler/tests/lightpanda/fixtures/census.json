@@ -1,12 +1,12 @@
 {
   "format": "jobseek.lightpanda.capability-census/v1",
   "input": {
-    "boards_row_count": 8447,
-    "boards_sha256": "f0cf6656734fa17cea46779294557c13f09f5f5dbcd1efc11302626f1bfebe26",
+    "boards_row_count": 8448,
+    "boards_sha256": "dfb6f7bde4be083a3f9d7533c4f3ed72239fb4087dd4e3eac410d040bc33b40b",
     "network_access": false,
     "sanitization": "structural-values-only-v1"
   },
-  "manifest_sha256": "451849c729d2d4bd819d40b9bcfe40b6c4679928ae38d3c8ef991db13ae53e04",
+  "manifest_sha256": "d1bf495a5965b55e2652e49a17a7f102f3a4e183d356f63942fbd254f3072935",
   "records": [
     {
       "blocker": "pinned_lightpanda_replay_required",
@@ -7738,12 +7738,12 @@
       "compatibility_class": "navigation_dom",
       "config_shape_sha256": "76f6578053b67be7ee7cd41dee516f3bd30347f5622c81bd84292b4010de6831",
       "crawler_type": "dom",
-      "digest_sha256": "87b61a0d9bb15cb85bea7e0ae20e0de0988a43b1909bd3912abe1c0161b81ccd",
+      "digest_sha256": "f296f023fb6fcc34fa446a8947313f537bf99dde2df31e0e94892f325c088b44",
       "fixture": "synthetic.navigation_dom.v1",
       "id": "registry.monitor.dom",
       "profile_kind": "registry",
-      "source_count": 911,
-      "source_refs_sha256": "5f07d1766f4087ad0ed7369c69d6c7ea919fc8252250da1cbb33c89afdd78999",
+      "source_count": 912,
+      "source_refs_sha256": "1890cc277959e03fd8ec0572640db1f09fb7db7d85e051b10731ab011bf71381",
       "status": "inventory",
       "surface": "monitor"
     },
@@ -7872,12 +7872,12 @@
       "compatibility_class": "navigation_dom",
       "config_shape_sha256": "5a08da4785afa1c964a303d332bbded26bf22deb8d73751ad343279b74d02707",
       "crawler_type": "dom",
-      "digest_sha256": "4eaeb6656ae078ed51ec6dcefc0ca40413a86a0aea3977a82481fe891ee7eeb4",
+      "digest_sha256": "7187831a8db5ba22a6a189711c357a294ea83a08c372e2c5142045d55a5e976c",
       "fixture": "synthetic.navigation_dom.v1",
       "id": "registry.scraper.dom",
       "profile_kind": "registry",
-      "source_count": 839,
-      "source_refs_sha256": "8a277bc74cadd8b17be086cf89e3447a5d3ae57b2f204791a1b066a33eb73986",
+      "source_count": 840,
+      "source_refs_sha256": "5f22f353dcfbb19fe8e171ecb4dd4a691d3a9987ccf8d96fbde41b1f7c45ba82",
       "status": "inventory",
       "surface": "scraper"
     },

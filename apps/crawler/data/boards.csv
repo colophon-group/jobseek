@@ -1481,6 +1481,7 @@ capital-one,capital-one-workday,https://capitalone.wd12.myworkdayjobs.com/Capita
 capital-technology-group,capital-technology-group-greenhouse,https://job-boards.greenhouse.io/capitaltg,greenhouse,"{""token"": ""capitaltg""}",skip,
 capstone,capstone-greenhouse,https://job-boards.greenhouse.io/capstonedc,greenhouse,"{""token"": ""capstonedc""}",skip,
 capsule,capsule-ashby,https://jobs.ashbyhq.com/capsule,ashby,"{""token"": ""capsule""}",skip,
+capsule-hotel,capsule-hotel-careers,https://www.capsulehotel.ch/work-with-us/,dom,"{""render"": false, ""link_selector"": "".capsule-team-card-wrap a[href*=\"".pdf\""]"", ""url_filter"": ""(?i)^https://www[.]capsulehotel[.]ch/wp-content/uploads/[^?#]+[.]pdf$""}",dom,"{""render"": false, ""steps"": [{""tag"": ""h1"", ""field"": ""title""}], ""document_fallback"": {""pdf"": {""title_source"": ""text"", ""location_pattern"": ""(?is)\\bLocation:\\s*(.{2,100}?)(?=\\s*Start\\s+Date:)"", ""title_pattern"": ""(?s)\\A[ \\t\\r\\n]*(.{4,180}?)(?=\\r?\\n[ \\t]*\\r?\\n[ \\t]*\\r?\\n|\\r?\\n[ \\t]*We're\\s+Hiring:)""}}}"
 caran-dache,caran-dache-careers-ch,https://www.carandache.com/ch/fr/carrieres.cfm,dom,"{""render"": false, ""url_filter"": ""jobup\\.ch""}",json-ld,
 carbon-direct,carbon-direct-greenhouse,https://job-boards.greenhouse.io/carbondirect,greenhouse,"{""token"": ""carbondirect""}",skip,
 carbonchain,carbonchain-greenhouse,https://job-boards.greenhouse.io/carbonchain,greenhouse,"{""token"": ""carbonchain""}",skip,
