@@ -4032,6 +4032,7 @@ investors-community-bank,investors-community-bank-greenhouse,https://job-boards.
 invgate,invgate-greenhouse,https://job-boards.greenhouse.io/invgate,greenhouse,"{""token"": ""invgate""}",skip,
 invisible-technologies,invisible-technologies-careers,https://job-boards.greenhouse.io/agency,greenhouse,,skip,
 invisible-technologies,invisible-technologies-greenhouse,https://job-boards.greenhouse.io/invisibletech,greenhouse,"{""token"": ""invisibletech""}",skip,
+invision,invision-careers,https://invision-ag.jobs.personio.de/,dom,"{""render"": false, ""link_selector"": ""section.jobs-group[aria-labelledby='job-group-invision-ag'] a.job-box, section.jobs-group[aria-labelledby='job-group-invision-beteiligungsberatung-gmbh'] a.job-box"", ""url_filter"": ""^https://invision-ag[.]jobs[.]personio[.]de/job/[0-9]+$""}",json-ld,
 invited-clubs,invited-clubs-careers,https://ecwl.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1,oracle_hcm,,oracle_hcm,"{""enrich"": [""description""]}"
 invivyd,invivyd-greenhouse,https://job-boards.greenhouse.io/invivyd,greenhouse,"{""token"": ""invivyd""}",skip,
 inworld-ai,inworld-ai-ashby,https://jobs.ashbyhq.com/inworld-ai,ashby,"{""token"": ""inworld-ai""}",skip,
