@@ -68,7 +68,7 @@ func TestCountDocsReportsOnlyActivePostings(t *testing.T) {
 		t.Fatalf("taxonomy updates = %v", got)
 	}
 	company := countDocs(map[string]string{"c": "c"}, map[string]int{"c": 8}, true)
-	if !reflect.DeepEqual(company, []map[string]any{{"id": "c", "active_posting_count": 8, "year_posting_count": 0}}) {
+	if !reflect.DeepEqual(company, []map[string]any{{"id": "c", "active_posting_count": 8}}) {
 		t.Fatalf("company updates = %v", company)
 	}
 }
