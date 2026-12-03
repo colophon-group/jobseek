@@ -99,7 +99,7 @@ func InspectAPIDetail(boardID string, config map[string]string, source string, w
 	}
 	allowed := map[string]bool{"proxy": true, "render": true, "ssl_verify": true}
 	if scraper == "adp" {
-		allowed = map[string]bool{"enrich": true, "locale": true, "title_location_pattern": true}
+		allowed = map[string]bool{"defaults": true, "enrich": true, "locale": true, "title_location_pattern": true}
 	}
 	if scraper == "paylocity" {
 		allowed = map[string]bool{"enrich": true, "proxy": true}
@@ -163,6 +163,15 @@ func InspectAPIDetail(boardID string, config map[string]string, source string, w
 			o, e := apisniffer.ADPDetailRoute(source, providerOptions)
 			if e != nil {
 				return fail()
+			}
+			if raw := options["defaults"]; raw != nil && string(raw) != "null" {
+				if _, err := profileMetadataFields(string(raw), map[string]bool{"locations": true}); err != nil {
+					return fail()
+				}
+				board, err := apisniffer.ADPOptionsFromMetadata(config["board_url"], config["metadata"])
+				if err != nil || config["crawler_type"] != "adp" || o.CID != board.CID || o.CCID != board.CCID {
+					return fail()
+				}
 			}
 			endpoint, profile = o.DetailURL(), adpDetailProfile
 		} else {
@@ -387,6 +396,14 @@ func inspectAPIDetailOwnership(boardID string, config map[string]string) (Workda
 		var options map[string]any
 		if raw, ok := metadata["scraper_config"]; ok {
 			_ = json.Unmarshal(raw, &options)
+		}
+		if config["crawler_type"] == "adp" && options["defaults"] != nil {
+			if board, err := apisniffer.ADPOptionsFromMetadata(config["board_url"], config["metadata"]); err == nil {
+				if p, err := InspectAPIDetail(boardID, config, board.JobURL("1_1"), Simple); err == nil && p.Profile == adpDetailProfile {
+					p.Domain = "*"
+					return p, nil
+				}
+			}
 		}
 		oracleIdentity := map[string]any{}
 		for _, key := range []string{"host", "site"} {
