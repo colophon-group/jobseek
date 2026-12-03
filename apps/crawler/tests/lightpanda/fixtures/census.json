@@ -1,12 +1,12 @@
 {
   "format": "jobseek.lightpanda.capability-census/v1",
   "input": {
-    "boards_row_count": 8538,
-    "boards_sha256": "6fbb8a736301c1a74b599d32f61cd62257f36ef0fd4d7cc702fe53755685c05b",
+    "boards_row_count": 8540,
+    "boards_sha256": "df59a80cb76724781c6f38ef0788488c93e55e4f11b808ac86e9cf2f5d8e81e9",
     "network_access": false,
     "sanitization": "structural-values-only-v1"
   },
-  "manifest_sha256": "dfd7cda6d927029edc377b6417573dee2faab19a5c29bfaae291e666f7a40c89",
+  "manifest_sha256": "d352897d32d4600e5d694f308ba0494748bbf23476872d7b1bc93f76c571ed14",
   "records": [
     {
       "blocker": "pinned_lightpanda_replay_required",
@@ -7871,12 +7871,12 @@
       "compatibility_class": "navigation_dom",
       "config_shape_sha256": "01803bde557557bd0eb33f0e7804ff13f2f8d443582726a4e45fa1be014eaf2b",
       "crawler_type": "rss",
-      "digest_sha256": "9e44a04a0b374db41a1cc6062e49425265938191297f987ca41885c28add91b7",
+      "digest_sha256": "fe3935055fe7c0b77f6f1b9da9142c9849377ea2d52fb3e9f321a14e3d5b048c",
       "fixture": "synthetic.navigation_dom.v1",
       "id": "registry.monitor.rss",
       "profile_kind": "registry",
-      "source_count": 456,
-      "source_refs_sha256": "31506ca4a879b38a090c79ca4f44e8fb319d718e17578023cb769bfde9a242e9",
+      "source_count": 457,
+      "source_refs_sha256": "1bf36be335438bfc086f050b07ac9b55dafa52a851932f2a442990de06c550cd",
       "status": "inventory",
       "surface": "monitor"
     },
@@ -7917,12 +7917,12 @@
       "compatibility_class": "navigation_dom",
       "config_shape_sha256": "5a08da4785afa1c964a303d332bbded26bf22deb8d73751ad343279b74d02707",
       "crawler_type": "dom",
-      "digest_sha256": "13cadf7350c40b725cf7b87991030317ca9a6277e3fdc94b4606c3c70b0ad8b7",
+      "digest_sha256": "6684bf8f7f1b7bd865afc85b9a3ca09fd2dd67b80fa0fe5a13c6a0afc1164811",
       "fixture": "synthetic.navigation_dom.v1",
       "id": "registry.scraper.dom",
       "profile_kind": "registry",
-      "source_count": 844,
-      "source_refs_sha256": "b8df8ab05115beffc79ae73242b1f814cb33b20793ff506959571bec638cefcf",
+      "source_count": 845,
+      "source_refs_sha256": "0d30d705f4b8ed653fdfa607b216cc2b5b2768b56c20c87ed74fcbb92330e87f",
       "status": "inventory",
       "surface": "scraper"
     },
@@ -7961,12 +7961,12 @@
       "compatibility_class": "navigation_dom",
       "config_shape_sha256": "73c7f1309b8aa267a58a69e9c21ba8e1bf5190064418b1cffe22e1dd617a08ae",
       "crawler_type": "json-ld",
-      "digest_sha256": "f8b97363ccb561016d03b08b87f9e09eb1a4cc3a9d3f771a2fcc70307d3f3f6a",
+      "digest_sha256": "f34568a87137c68685a3cdc96fa1c497adf33a5fba59639bcf0bf8bee5dbf78a",
       "fixture": "synthetic.navigation_dom.v1",
       "id": "registry.scraper.json-ld",
       "profile_kind": "registry",
-      "source_count": 952,
-      "source_refs_sha256": "f984fd79e7b362c9957caeec862aa717463080489d46fc175dfd7b1b0e482da4",
+      "source_count": 953,
+      "source_refs_sha256": "1b029f75ec10a775c715a61fd2b67fbc072eb70e6443134986d4d4adc3d743d7",
       "status": "inventory",
       "surface": "scraper"
     },
