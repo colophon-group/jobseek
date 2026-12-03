@@ -138,3 +138,32 @@ func TestLinkedInActualPythonCardsScopeRequestsAndDiscovery(t *testing.T) {
 		})
 	}
 }
+
+func TestLinkedInLocationOnlyExclusionFiltersTheCompleteInventory(t *testing.T) {
+	const board = "https://www.linkedin.com/company/acme/jobs/"
+	const metadata = `{"company_id":"123","company_slug":"acme","job_filter":{"field":"locations","exclude":"(?i:United States)|,\\s*CA$"}}`
+	o, err := LinkedInOptionsFromMetadata(board, metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := func(id, location string) string {
+		return `<li><div class="base-search-card" data-entity-urn="urn:li:jobPosting:` + id + `"><a class="base-card__full-link" href="https://www.linkedin.com/jobs/view/engineer-at-acme-` + id + `">Job</a><h3 class="base-search-card__title">Engineer</h3><h4 class="base-search-card__subtitle"><a href="https://www.linkedin.com/company/acme">ACME</a></h4><span class="job-search-card__location">` + location + `</span></div></li>`
+	}
+	calls := 0
+	out, err := DiscoverLinkedIn(context.Background(), o, func(_ context.Context, request Request) ([]byte, error) {
+		calls++
+		if !o.ResourceMatches(request.URL) {
+			t.Fatal("inventory filter changed request authority")
+		}
+		return []byte(card("1", "Los Angeles, CA") + card("2", "Basel, Switzerland")), nil
+	}, func(context.Context) error { return nil })
+	if err != nil || calls != 1 || out.Truncated || len(out.Jobs) != 1 ||
+		!reflect.DeepEqual(out.Jobs[0].Locations, []string{"Basel, Switzerland"}) {
+		t.Fatal("filtered inventory differed", out, err, calls)
+	}
+	for _, filter := range []string{`{"field":"title","exclude":"x"}`, `{"field":"locations","exclude":"["}`, `{"field":"locations","include":"x"}`} {
+		if _, err := LinkedInOptionsFromMetadata(board, `{"company_id":"123","job_filter":`+filter+`}`); err == nil {
+			t.Fatal("unsupported filter accepted")
+		}
+	}
+}
