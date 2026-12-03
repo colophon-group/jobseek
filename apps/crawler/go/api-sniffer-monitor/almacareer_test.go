@@ -73,7 +73,7 @@ func TestAlmaCareerHostsWidgetsGroupsAndFieldsMatchActualPython(t *testing.T) {
 	}
 	for _, c := range corpus.Widget {
 		t.Run("widget/"+c.Name, func(t *testing.T) {
-			w, ok := ExtractAlmaWidget(c.Source, c.Inline)
+			w, ok := ExtractAlmaWidget(c.Source, c.Inline, "")
 			if ok != (c.Expected != nil) {
 				t.Fatal("widget outcome differs")
 			}
@@ -119,5 +119,28 @@ func TestAlmaCareerHostsWidgetsGroupsAndFieldsMatchActualPython(t *testing.T) {
 			}
 			compare(t, j, expected)
 		})
+	}
+}
+
+func TestAlmaLocalizedWidgetSelectsExactPagePath(t *testing.T) {
+	const first = `{"pagePath":"/volna-mista/","id":"11111111-1111-4111-8111-111111111111","apiKey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`
+	const second = `{"pagePath":"/vacancies","id":"22222222-2222-4222-8222-222222222222","apiKey":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","detailPath":"vacancy-detail"}`
+	source := `let config={"widgets":{"main-cs":` + first + `,"main-en":` + second + `}}`
+	options, err := AlmaOptionsFromMetadata("https://fixture.jobs.cz/vacancies/?ref=search", "{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, ok := ExtractAlmaWidget(source, false, options.PagePath)
+	if !ok || w.ID != "22222222-2222-4222-8222-222222222222" || w.DetailPath != "vacancy-detail" {
+		t.Fatal("localized listing path selected the wrong widget")
+	}
+	for _, path := range []string{"", "/jobs", "/VACANCIES"} {
+		if _, ok := ExtractAlmaWidget(source, false, path); ok {
+			t.Fatalf("widget admitted for an unmatched listing path %q", path)
+		}
+	}
+	ambiguous := `{"widgets":{"main-cs":` + first + `,"main-sk":` + first + `}}`
+	if _, ok := ExtractAlmaWidget(ambiguous, false, "/volna-mista"); ok {
+		t.Fatal("ambiguous localized widgets were admitted")
 	}
 }
