@@ -124,3 +124,36 @@ func nullableNextdataIdentity(value string) any {
 	}
 	return value
 }
+
+func TestNextdataTitleFilterExcludesRegistrationsBeforePublishing(t *testing.T) {
+	const board = "https://example.com/careers"
+	config := map[string]string{
+		"crawler_type": "nextdata", "monitor_needs_browser": "0", "board_url": board,
+		"metadata": `{"path":"props.pageProps.jobs","url_template":"https://example.com/jobs/{id}","fields":{"title":"title"},"job_filter":{"field":"title","exclude":"(?i)banco de talentos"}}`,
+	}
+	profile := queue.GreenhouseMonitorProfile{Provider: "nextdata", Profile: "nextdata.embedded-items/v1", Endpoint: board}
+	for _, tc := range []struct {
+		name, items string
+		want        []string
+	}{
+		{"registration excluded", `[{"id":"1","title":"BANCO DE TALENTOS"},{"id":"2","title":"Estágio de Manutenção","category":"vacancy_type_talent_pool"},{"id":"3","title":"Eletricista"}]`, []string{"https://example.com/jobs/2", "https://example.com/jobs/3"}},
+		{"missing title stops publication", `[{"id":"1","title":"Eletricista"},{"id":"2"}]`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := verifiedClaimFixtureClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				fmt.Fprintf(w, `<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"jobs":%s}}}</script>`, tc.items)
+			}))
+			var published []string
+			result, err := discoverNextdataInventory(context.Background(), client.client, profile, config, func(jobs []RichMonitorJob) error {
+				for _, job := range jobs {
+					published = append(published, job.URL)
+				}
+				return nil
+			})
+			if (err == nil) != (tc.want != nil) || !reflect.DeepEqual(published, tc.want) || len(result.Jobs) != len(tc.want) {
+				t.Fatalf("published %v, returned %d, error %v; want %v", published, len(result.Jobs), err, tc.want)
+			}
+		})
+	}
+}
