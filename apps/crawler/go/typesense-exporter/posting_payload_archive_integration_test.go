@@ -339,3 +339,19 @@ RETURNING titles=$2::text[] AND location_ids=$3::integer[] AND locales=ARRAY['fr
  AND EXISTS (SELECT FROM descriptions WHERE posting_id=$1::uuid AND hash=9223372036854775805)
  AND NOT EXISTS (SELECT FROM job_posting_payload_archive)`, postingID)
 }
+
+func TestPostingPayloadRepresentationPreservesCDCStamp(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	conn, _ := migrationFixtureConnection(t, ctx, "jobseek_material_archive_test")
+	if _, err := migrateLocal(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile("testdata/posting_payload_cdc_contract.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, string(body)); err != nil {
+		t.Fatal(err)
+	}
+}

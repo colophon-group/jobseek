@@ -1,6 +1,6 @@
 {
   "schema": "jobseek.local-schema-migrations/v1",
-  "head": "0044",
+  "head": "0045",
   "source_hashes": {
     "src/migrations/env.py": "12e05eb24e5cad089f790440d19c48190cf0feb0f2630daf011507c1fe5d1b3e",
     "src/migrations/versions/0001_initial_schema.py": "c8f8ed971c1ddbfd9a8516b1b42e2083bbd2df02a51299d0b22fee8681571b30",
@@ -47,13 +47,16 @@
     "src/migrations/versions/0042_record_source_coverage_history.py": "e1e117af8d008bb8d029008ab3d05593667d4779fa03a738a2c4f88b9ebedb12",
     "src/migrations/versions/0043_stage_inactive_posting_archive.py": "75f120d7f38b125f5b3ff4039c65dde0ebcc94b257f68267ed292ca7d88b7a3a",
     "src/migrations/versions/0044_archive_material_posting_payload.py": "7427f4165b9a645131faf3fef93aead2a031d529dd5aa78a6d85166c8ef3b1c3",
+    "src/migrations/versions/0045_preserve_posting_archive_cdc_stamp.py": "8901bb42c47d32ae6cdec910ed2fc7fd7b135bacae9862306cb85aa876d6d3aa",
     "src/migrations/sql/ordinary_cold_lease_index.sql": "bc476ad155560aeae2357c18547ea277d8fdb36fb679375e520e65c31d793be6",
     "src/migrations/sql/ordinary_detail_handoff.sql": "363826a22dbbd4da22bd3d83c860f5ea7f064e8d281bf3a2227d5b1411528c03",
     "src/migrations/sql/ordinary_worker_ownership.sql": "0554b287e9acd807be996e1c79642c0f88b9f58b426855ab379b5a17b0a4ab6b",
     "src/migrations/sql/ordinary_worker_receipt_host.sql": "5a60bb2e2ab766248ecfab5ba5a47895e893d66cea772684367d58532cb909de",
     "src/migrations/sql/ordinary_worker_write_fence.sql": "5a475b7ab9a78fe115510c1d0d97d0ea4f2dec4b68cb63da6025096bb73b86bb",
     "src/migrations/sql/posting_archive.sql": "f3971c1e4f12aac41cb3502f04037e32212f6b8f65242cec9f0d418de63b5737",
-    "src/migrations/sql/posting_payload_archive.sql": "d1e958b27bd734fd96623a8b2a10611126f463c354edf486ebee97530e7e8760"
+    "src/migrations/sql/posting_payload_archive.sql": "d1e958b27bd734fd96623a8b2a10611126f463c354edf486ebee97530e7e8760",
+    "src/migrations/sql/posting_payload_cdc.sql": "6c10972243fad394431f0674bada635719744f285df3c3a2ed7a297232ade970",
+    "src/migrations/sql/posting_payload_cdc_rollback.sql": "f8f9152f9970b73abf2917fffada16d40d38abca423d1a90dfe6a94445d8ca13"
   },
   "revisions": [
     {
@@ -648,6 +651,18 @@
         "UPDATE alembic_version SET version_num='0044' WHERE alembic_version.version_num = '0043';"
       ],
       "statements_sha256": "6749669594814956f2ce55aeded97ec63c53588c77ff016337a1938705c38931"
+    },
+    {
+      "id": "0045",
+      "previous": "0044",
+      "file": "0045.sql",
+      "sha256": "c0c9b10209551a8575a1a37f034c81b47776c5cc5c5e688a0ba143ad28af645f",
+      "special": "",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION public.jobseek_job_posting_cdc_stamp()\nRETURNS trigger\nLANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog\nAS $$\nBEGIN\n    -- Only suppress a representation change while both rows are inactive.\n    -- The cold row is still present here, before the AFTER trigger consumes it.\n    IF TG_OP = 'UPDATE' THEN\n        IF NOT OLD.is_active AND NOT NEW.is_active\n           AND OLD.payload_archive_generation IS DISTINCT FROM NEW.payload_archive_generation\n           AND NEW.updated_at IS NOT DISTINCT FROM OLD.updated_at THEN\n            IF ROW(NEW.id, NEW.company_id, NEW.board_id,\n                     NEW.source_url, NEW.source_identity, NEW.description_r2_hash,\n                     NEW.employment_type, NEW.first_seen_at, NEW.last_seen_at,\n                     NEW.next_scrape_at, NEW.last_scraped_at, NEW.leased_until,\n                     NEW.scrape_failures, NEW.missing_count, NEW.salary_min,\n                     NEW.salary_max, NEW.salary_currency, NEW.salary_period,\n                     NEW.salary_eur, NEW.experience_min, NEW.experience_max,\n                     NEW.occupation_id, NEW.seniority_id, NEW.technology_ids,\n                     NEW.enrichment, NEW.to_be_enriched, NEW.enrich_version,\n                     NEW.last_enriched_at, NEW.tdm_reserved, NEW.tdm_reservation) IS NOT DISTINCT FROM\n                   ROW(OLD.id, OLD.company_id, OLD.board_id,\n                     OLD.source_url, OLD.source_identity, OLD.description_r2_hash,\n                     OLD.employment_type, OLD.first_seen_at, OLD.last_seen_at,\n                     OLD.next_scrape_at, OLD.last_scraped_at, OLD.leased_until,\n                     OLD.scrape_failures, OLD.missing_count, OLD.salary_min,\n                     OLD.salary_max, OLD.salary_currency, OLD.salary_period,\n                     OLD.salary_eur, OLD.experience_min, OLD.experience_max,\n                     OLD.occupation_id, OLD.seniority_id, OLD.technology_ids,\n                     OLD.enrichment, OLD.to_be_enriched, OLD.enrich_version,\n                     OLD.last_enriched_at, OLD.tdm_reserved, OLD.tdm_reservation)\n               AND EXISTS (\n                    SELECT 1 FROM public.job_posting_payload_archive AS cold\n                    WHERE cold.posting_id = OLD.id AND (\n                      (OLD.payload_archive_generation IS NULL AND NEW.payload_archive_generation = cold.generation\n                       AND NEW.titles = '{}'::text[] AND NEW.locales = '{}'::text[]\n                       AND NEW.location_ids IS NULL AND NEW.location_types IS NULL\n                       AND ROW(OLD.titles, OLD.locales, OLD.location_ids, OLD.location_types) IS NOT DISTINCT FROM\n                           ROW(cold.titles, cold.locales, cold.location_ids, cold.location_types))\n                      OR\n                      (NEW.payload_archive_generation IS NULL AND OLD.payload_archive_generation = cold.generation\n                       AND OLD.titles = '{}'::text[] AND OLD.locales = '{}'::text[]\n                       AND OLD.location_ids IS NULL AND OLD.location_types IS NULL\n                       AND ROW(NEW.titles, NEW.locales, NEW.location_ids, NEW.location_types) IS NOT DISTINCT FROM\n                           ROW(cold.titles, cold.locales, cold.location_ids, cold.location_types))\n                    )\n               ) THEN\n                RETURN NEW;\n            END IF;\n        END IF;\n    END IF;\n    IF TG_OP = 'INSERT' THEN\n        NEW.updated_at := clock_timestamp();\n    ELSIF NEW.updated_at IS DISTINCT FROM OLD.updated_at\n          OR ROW(\n              NEW.source_url, NEW.is_active, NEW.titles, NEW.locales,\n              NEW.location_ids, NEW.location_types, NEW.employment_type,\n              NEW.salary_min, NEW.salary_max, NEW.salary_currency,\n              NEW.salary_period, NEW.salary_eur, NEW.experience_min,\n              NEW.experience_max, NEW.occupation_id, NEW.seniority_id,\n              NEW.technology_ids, NEW.description_r2_hash\n          ) IS DISTINCT FROM ROW(\n              OLD.source_url, OLD.is_active, OLD.titles, OLD.locales,\n              OLD.location_ids, OLD.location_types, OLD.employment_type,\n              OLD.salary_min, OLD.salary_max, OLD.salary_currency,\n              OLD.salary_period, OLD.salary_eur, OLD.experience_min,\n              OLD.experience_max, OLD.occupation_id, OLD.seniority_id,\n              OLD.technology_ids, OLD.description_r2_hash\n          )\n    THEN\n        NEW.updated_at := clock_timestamp();\n    END IF;\n    RETURN NEW;\nEND;\n$$;\n\nREVOKE ALL ON FUNCTION public.jobseek_job_posting_cdc_stamp() FROM PUBLIC;;",
+        "UPDATE alembic_version SET version_num='0045' WHERE alembic_version.version_num = '0044';"
+      ],
+      "statements_sha256": "d7b85ec63815e5707a78bf85096199d44ac878f9ff02c9ef233745186bd6f790"
     }
   ]
 }

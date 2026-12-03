@@ -18,7 +18,7 @@ import (
 
 func TestLocalMigrationAssetsBindCompleteOriginalSourceChain(t *testing.T) {
 	manifest, e := loadLocalMigrations()
-	if e != nil || manifest.Head != "0044" || len(manifest.Revisions) != 44 {
+	if e != nil || manifest.Head != "0045" || len(manifest.Revisions) != 45 {
 		t.Fatal("complete migration chain", e)
 	}
 	for path, expected := range manifest.SourceHashes {
@@ -203,7 +203,7 @@ func TestRealLocalMigrationFreshSchemaMatchesActualAlembic(t *testing.T) {
 	nativeCommand.Env = []string{"LOCAL_DATABASE_URL=" + nativeDSN, "CRAWLER_DB_ROLE=fixture-migrate"}
 	output, e := nativeCommand.CombinedOutput()
 	var result map[string]string
-	if e != nil || json.Unmarshal(output, &result) != nil || result["schema_revision"] != "0044" {
+	if e != nil || json.Unmarshal(output, &result) != nil || result["schema_revision"] != "0045" {
 		t.Fatalf("compiled native fresh migration failed: %s", output)
 	}
 	head := result["schema_revision"]

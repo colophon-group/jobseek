@@ -230,8 +230,10 @@ Bring up this contract before moving data.
 4. Call `jobseek_condense_inactive_posting_payload` one row per short transaction.
    Bind the active-only full reconciliation proof, posting ID, timestamp, and
    four original typed values from the sealed archive. Condensation also
-   requires export cursor acknowledgement. Array writes retain the existing CDC
-   stamp, so measure WAL and repeat inactive tombstone volume before scaling.
+   requires export cursor acknowledgement. With `0045`, an exact inactive
+   payload move or hydration keeps the original CDC timestamp. Relists and
+   business field updates still advance it as before. Measure WAL and archive
+   latency before expanding the operation.
 
 The original 36-column external sealer must complete before the migration.
 An updated sealer must bind to the new canonical schema and export the original
