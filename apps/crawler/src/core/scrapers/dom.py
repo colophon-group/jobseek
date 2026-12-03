@@ -42,11 +42,12 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 import structlog
-from selectolax.lexbor import LexborHTMLParser
+from selectolax.lexbor import LexborHTMLParser, SelectolaxError
 
 from src.core.monitors.dom import BotChallengeError, _raise_if_bot_challenge
 from src.core.scrapers import JobContent, register
 from src.shared.browser import BROWSER_KEYS, navigate, open_page, run_actions, safe_content
+from src.shared.dom_selectors import select_css
 from src.shared.extract import flatten, walk_steps
 from src.shared.fetch_url import transformed_fetch_url
 from src.shared.http import is_avature_job_detail_url
@@ -113,8 +114,11 @@ def _scope_html(html: str, config: dict) -> str:
         raise ValueError("DOM scraper scope must be a non-empty CSS selector up to 256 chars")
     try:
         document = LexborHTMLParser(html)
-        node = document.css_first(scope)
-    except (TypeError, ValueError) as exc:
+        if ":matchesown(" in scope.lower():
+            node = next(iter(select_css(document, scope)), None)
+        else:
+            node = document.css_first(scope)
+    except (TypeError, ValueError, SelectolaxError) as exc:
         raise ValueError(f"DOM scraper scope is not a valid CSS selector: {scope!r}") from exc
     if node is None:
         raise ValueError(f"DOM scraper scope did not match the page: {scope!r}")

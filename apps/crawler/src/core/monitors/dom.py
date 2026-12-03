@@ -35,6 +35,7 @@ from selectolax.lexbor import LexborHTMLParser, LexborNode, SelectolaxError
 from src.core.monitors import BoardGoneError, DiscoveredJob, register
 from src.core.monitors.raw import save_text_response
 from src.shared.browser import BROWSER_KEYS, navigate, open_page, run_actions, safe_content
+from src.shared.dom_selectors import select_css
 from src.shared.fetch_url import transformed_fetch_url
 from src.shared.navigation_errors import BrowserNavigationHTTPStatusError
 from src.shared.public_request_headers import (
@@ -2254,7 +2255,7 @@ def _extract_onclick_links_static(
     """
     tree = LexborHTMLParser(html)
     urls: set[str] = set()
-    for node in tree.css(selector):
+    for node in select_css(tree, selector):
         raw = node.attributes.get("onclick")
         if not raw:
             raise ValueError("DOM monitor onclick_selector matched a row without onclick")
@@ -2906,7 +2907,9 @@ def _without_board_self_urls(urls: set[str], board_url: str) -> set[str]:
     return {url for url in urls if without_fragment(url) != normalized_board}
 
 
-def _validate_css_selector(value: object, *, name: str) -> str | None:
+def _validate_css_selector(
+    value: object, *, name: str, native_own_text: bool = False
+) -> str | None:
     """Return one bounded CSS selector with a field-specific error."""
     if value is None:
         return None
@@ -2914,7 +2917,11 @@ def _validate_css_selector(value: object, *, name: str) -> str | None:
         raise ValueError(f"DOM monitor {name} must be a CSS selector up to 256 chars")
     selector = value.strip()
     try:
-        LexborHTMLParser("<a href='/job'>job</a>").css(selector)
+        tree = LexborHTMLParser("<a href='/job'>job</a>")
+        if native_own_text:
+            select_css(tree, selector)
+        else:
+            tree.css(selector)
     except SelectolaxError as exc:
         raise ValueError(f"DOM monitor {name} is invalid: {selector!r}") from exc
     return selector
@@ -5586,7 +5593,7 @@ async def _dom_discover_once(
     url_transform = metadata.get("url_transform")
     link_selector = _validate_link_selector(metadata.get("link_selector"))
     onclick_selector = _validate_css_selector(
-        metadata.get("onclick_selector"), name="onclick_selector"
+        metadata.get("onclick_selector"), name="onclick_selector", native_own_text=True
     )
     if link_selector is not None and onclick_selector is not None:
         raise ValueError("DOM monitor link_selector and onclick_selector are mutually exclusive")
