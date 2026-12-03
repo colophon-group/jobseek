@@ -19,9 +19,11 @@ type AlmaWidget struct {
 type AlmaOptions struct {
 	Host, Country string
 	Widget        AlmaWidget
+	PagePath      string
 }
 
 var almaAnchor = regexp.MustCompile(`"widgets"\s*:\s*\{\s*"main"\s*:\s*\{`)
+var almaWidgets = regexp.MustCompile(`"widgets"\s*:\s*`)
 var almaWidgetID = regexp.MustCompile(`"id"\s*:\s*"([0-9a-fA-F-]{36})"`)
 var almaKey = regexp.MustCompile(`"apiKey"\s*:\s*"([a-fA-F0-9]{32,})"`)
 var almaDetail = regexp.MustCompile(`"detailPath"\s*:\s*"([^"]+)"`)
@@ -99,7 +101,7 @@ func AlmaOptionsFromMetadata(boardURL, metadata string) (AlmaOptions, error) {
 	if widget.ID != "" && !almaUUID.MatchString(widget.ID) || widget.APIKey != "" && !almaAPIKey.MatchString(widget.APIKey) {
 		return AlmaOptions{}, ErrOptions
 	}
-	return AlmaOptions{host, country, widget}, nil
+	return AlmaOptions{Host: host, Country: country, Widget: widget, PagePath: u.EscapedPath()}, nil
 }
 func (o AlmaOptions) RootURL() string   { return "https://" + o.Host + "/" }
 func (o AlmaOptions) ScriptURL() string { return o.RootURL() + "assets/js/script.min.js" }
@@ -115,11 +117,11 @@ func (o AlmaOptions) ResourceMatches(raw string) bool {
 	matches := almaChunk.FindStringSubmatch(`"` + file + `"`)
 	return len(matches) == 2 && matches[1] == file
 }
-func ExtractAlmaWidget(source string, inline bool) (AlmaWidget, bool) {
+func ExtractAlmaWidget(source string, inline bool, pagePath string) (AlmaWidget, bool) {
 	if !inline {
 		at := almaAnchor.FindStringIndex(source)
 		if at == nil {
-			return AlmaWidget{}, false
+			return extractAlmaLocalizedWidget(source, pagePath)
 		}
 		window := []rune(source[at[1]:])
 		if len(window) > 65536 {
@@ -162,6 +164,47 @@ func ExtractAlmaWidget(source string, inline bool) (AlmaWidget, bool) {
 	}
 	return AlmaWidget{}, false
 }
+func extractAlmaLocalizedWidget(source, pagePath string) (AlmaWidget, bool) {
+	pagePath = strings.Trim(pagePath, "/")
+	if pagePath == "" {
+		return AlmaWidget{}, false
+	}
+	anchors := almaWidgets.FindAllStringIndex(source, 129)
+	if len(anchors) > 128 {
+		return AlmaWidget{}, false
+	}
+	var selected AlmaWidget
+	for _, anchor := range anchors {
+		window := source[anchor[1]:min(len(source), anchor[1]+65536)]
+		var widgets map[string]json.RawMessage
+		if json.NewDecoder(strings.NewReader(window)).Decode(&widgets) != nil {
+			continue
+		}
+		for name, raw := range widgets {
+			if !strings.HasPrefix(name, "main-") {
+				continue
+			}
+			var candidate struct {
+				PagePath, ID, APIKey, DetailPath string
+			}
+			if json.Unmarshal(raw, &candidate) != nil || strings.Trim(candidate.PagePath, "/") != pagePath {
+				continue
+			}
+			if !almaUUID.MatchString(candidate.ID) || !almaAPIKey.MatchString(candidate.APIKey) {
+				continue
+			}
+			if selected.ID != "" {
+				return AlmaWidget{}, false
+			}
+			if candidate.DetailPath == "" {
+				candidate.DetailPath = "detail-pozice"
+			}
+			selected = AlmaWidget{ID: candidate.ID, APIKey: candidate.APIKey, DetailPath: candidate.DetailPath}
+		}
+	}
+	return selected, selected.ID != ""
+}
+
 func AlmaReactChunks(source string) []string {
 	out := []string{}
 	seen := map[string]bool{}
