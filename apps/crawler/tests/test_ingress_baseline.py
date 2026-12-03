@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -960,7 +961,7 @@ def test_ingress_workflow_pins_every_role_specific_connection() -> None:
     transport = INGRESS_TRANSPORT.read_text(encoding="utf-8")
     combined = workflow + transport
 
-    assert workflow.count("bash deploy/networking/run-remote.sh") == 21
+    assert workflow.count("bash deploy/networking/run-remote.sh") == 22
     assert "secrets[" not in workflow
     assert "&& secrets." not in workflow
     assert "appleboy/" not in combined
@@ -976,7 +977,7 @@ def test_ingress_workflow_pins_every_role_specific_connection() -> None:
 
     for host_secret, known_hosts_secret, expected_connections in (
         ("HETZNER_HOST", "HETZNER_CRAWLER_KNOWN_HOSTS", 7),
-        ("HETZNER_POSTGRES_HOST", "HETZNER_BACKUP_KNOWN_HOSTS", 8),
+        ("HETZNER_POSTGRES_HOST", "HETZNER_BACKUP_KNOWN_HOSTS", 9),
         ("HETZNER_TYPESENSE_HOST", "HETZNER_TYPESENSE_KNOWN_HOSTS", 6),
     ):
         assert (
@@ -992,7 +993,7 @@ def test_ingress_workflow_pins_every_role_specific_connection() -> None:
         for block in workflow.split("      - name:")[1:]
         if "bash deploy/networking/run-remote.sh" in block
     ]
-    assert len(remote_steps) == 21
+    assert len(remote_steps) == 22
     role_mappings = {
         "crawler": ("HETZNER_HOST", "HETZNER_CRAWLER_KNOWN_HOSTS"),
         "postgresql": ("HETZNER_POSTGRES_HOST", "HETZNER_BACKUP_KNOWN_HOSTS"),
@@ -1020,7 +1021,7 @@ def test_feed_role_install_uses_merged_main_and_verified_postgresql_transport() 
     )
     assert "TARGET_HOST: ${{ secrets.HETZNER_POSTGRES_HOST }}" in job
     assert "SSH_KNOWN_HOSTS: ${{ secrets.HETZNER_BACKUP_KNOWN_HOSTS }}" in job
-    assert "install-feed-role|audit-feed-role)" in transport
+    assert "install-feed-role|audit-feed-role|" in transport
     assert "justup-feed-readonly-role.py" in transport
     assert "verify-stage" in transport
     assert transport.index("--require-enforced") < transport.index(
@@ -1056,6 +1057,7 @@ snapshot_rejects_feed_local_login() {{
 {hba_check}
 }}
 cancel_rollback_timer() {{ :; }}
+prepare_cold_mount() {{ [[ "$1" == /existing-pgdata && "$2" == "$ROLLBACK_NAME" ]]; }}
 restore_hba() {{ test -s "$1/pg_hba.conf"; }}
 wait_ready() {{ :; }}
 docker() {{
@@ -1065,6 +1067,7 @@ docker() {{
     'rm -f postgres' | \
     'rename postgres-rollback-pre-ingress postgres' | \
     'start postgres') return 0 ;;
+    'inspect postgres-rollback-pre-ingress --format '*) printf '/existing-pgdata\\n' ;;
     *) return 91 ;;
   esac
 }}
@@ -1092,6 +1095,204 @@ rollback
     reversed_order = subprocess.run(["bash", "-s"], input=script, capture_output=True, text=True)
     assert reversed_order.returncode == 90
     assert pending.exists()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "deploy/networking/harden-postgresql.sh",
+        "deploy/backups/postgresql/migrate-container.sh",
+    ],
+)
+def test_postgresql_cold_mount_preflight_fails_closed(path: str, tmp_path: Path) -> None:
+    source = (ROOT / path).read_text()
+    first = source.index("\ncold_mount_spec()")
+    last = source.index("\n}\n", source.index("\nverify_cold_mount()")) + 3
+    functions = source[first:last]
+    data = tmp_path / "pgdata"
+    (data / "pg_tblspc").mkdir(parents=True)
+    cold = tmp_path / "operator" / "cold-tablespaces" / "jobseek_posting_archive"
+    cold.parent.mkdir(parents=True)
+    script = f"""
+set -euo pipefail
+COLD_HOST_PATH={shlex.quote(str(cold))}
+COLD_CONTAINER_PATH=/var/lib/postgresql/cold/jobseek_posting_archive
+DATA={shlex.quote(str(data))}
+COLD_BIND=()
+fail() {{ printf '%s\\n' "$*" >&2; exit 90; }}
+docker() {{
+  case "$1" in
+    inspect)
+      case "$MODE" in
+        wrong_bind) printf 'bind|/unexpected|true' ;;
+        registered|wrong_inode|bind_missing_path) printf 'bind|%s|true' "$COLD_HOST_PATH" ;;
+      esac ;;
+    exec)
+      if [[ "$*" == *stat* ]]; then
+        [[ "$MODE" != wrong_inode ]] && printf '100:234' || printf '100:999'
+      fi ;;
+    *) return 91 ;;
+  esac
+}}
+stat() {{
+  case "$*" in
+    "-c %d $DATA")
+      [[ "$MODE" != same_device ]] && printf '200\\n' || printf '100\\n' ;;
+    "-c %d "*|-c\\ %d:%i\\ *)
+      if [[ "$*" == *'%d:%i'* ]]; then printf '100:234\\n'; else printf '100\\n'; fi ;;
+    "-c %u:%g:%a $COLD_HOST_PATH")
+      [[ "$MODE" != wrong_owner ]] && printf '70:70:700\\n' || printf '0:0:755\\n' ;;
+    "-c %u:%g $DATA") printf '70:70\\n' ;;
+    "-c %u %a "*)
+      [[ "$MODE" != writable_parent ]] && printf '0 755\\n' || printf '0 775\\n' ;;
+    "-f -c %a %S %d $COLD_HOST_PATH")
+      [[ "$MODE" != low_space ]] && printf '100 4096 50\\n' || printf '0 4096 50\\n' ;;
+    *) return 91 ;;
+  esac
+}}
+{functions}
+prepare_cold_mount "$DATA" postgres 10000
+case "$MODE" in
+  absent) [[ -z "${{COLD_BIND[0]:-}}" ]] ;;
+  *) [[ "${{COLD_BIND[0]}}" == --mount &&
+        "${{COLD_BIND[1]}}" == "type=bind,src=$COLD_HOST_PATH,dst=$COLD_CONTAINER_PATH" ]] ;;
+esac
+if [[ "$MODE" == registered || "$MODE" == wrong_inode ]]; then verify_cold_mount postgres; fi
+"""
+
+    def run(mode: str):
+        return subprocess.run(
+            ["bash", "-s"],
+            input=script,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "MODE": mode},
+        )
+
+    assert run("absent").returncode == 0
+    unexpected = data / "pg_tblspc" / "16385"
+    unexpected.symlink_to("/var/lib/postgresql/unprotected/jobseek_posting_archive")
+    unrecognized = run("absent")
+    assert unrecognized.returncode == 90
+    assert "unrecognized registered PostgreSQL tablespace path" in unrecognized.stderr
+    unexpected.unlink()
+    assert "missing or symlinked" in run("bind_missing_path").stderr
+    cold.mkdir()
+    assert run("prepared").returncode == 0
+    for mode, message in {
+        "wrong_bind": "unexpected PostgreSQL cold mount",
+        "same_device": "off the PGDATA device",
+        "wrong_owner": "match PGDATA ownership",
+        "writable_parent": "root-controlled",
+        "low_space": "insufficient free bytes",
+    }.items():
+        result = run(mode)
+        assert result.returncode == 90, (mode, result.stderr)
+        assert message in result.stderr
+
+    (data / "pg_tblspc" / "16384").symlink_to("/var/lib/postgresql/cold/jobseek_posting_archive")
+    assert "without its registered cold tablespace" in run("prepared").stderr
+    assert "files are missing" in run("registered").stderr
+    (cold / "PG_16_202307071").mkdir()
+    assert run("registered").returncode == 0
+    unexpected.symlink_to("/var/lib/postgresql/unprotected/another_tablespace")
+    unrecognized = run("registered")
+    assert unrecognized.returncode == 90
+    assert "unrecognized registered PostgreSQL tablespace path" in unrecognized.stderr
+    unexpected.unlink()
+    wrong_backing_directory = run("wrong_inode")
+    assert wrong_backing_directory.returncode == 90
+    assert "different directory" in wrong_backing_directory.stderr
+
+
+def test_postgresql_mount_only_uses_guarded_replacement_without_changing_network(
+    tmp_path: Path,
+) -> None:
+    source = (ROOT / "deploy/networking/harden-postgresql.sh").read_text()
+    functions = source[
+        source.index("\nstage()") : source.index('\nif [[ "$ACTION" == mount-cold ||')
+    ]
+    pending = tmp_path / "pending"
+    cold = tmp_path / "cold"
+    cold.mkdir()
+    script = f"""
+set -euo pipefail
+STATE={shlex.quote(str(tmp_path))}
+PENDING_FILE={shlex.quote(str(pending))}
+ROLLBACK_ROOT="$STATE/rollback"
+COLD_HOST_PATH={shlex.quote(str(cold))}
+COLD_BIND=()
+POSTGRES_PRIVATE_IP=10.0.0.2
+ROLLBACK_ARMED=0
+CURRENT_NAME=postgres
+ROLLBACK_NAME=postgres-rollback-pre-ingress
+TARGET_IMAGE=jobseek-postgres:16-pgbackrest
+actual_image=sha256:0000000000000000000000000000000000000000000000000000000000000000
+record() {{ printf '%s\\n' "$*"; }}
+fail() {{ exit 90; }}
+validate_backup() {{ record validate_backup; }}
+validate_container_contract() {{ record validate_container_contract; }}
+data_dir() {{ printf '/existing-pgdata'; }}
+prepare_cold_mount() {{
+  [[ "$*" == '/existing-pgdata postgres 4096' ]] || return 1
+  COLD_BIND=(--mount mocked)
+}}
+cold_mount_spec() {{ :; }}
+snapshot_hba() {{ record snapshot_hba; }}
+snapshot_feed_role_boundary() {{ :; }}
+install() {{ mkdir -p "${{!#}}"; }}
+arm_rollback_timer() {{ record arm_rollback_timer; }}
+cancel_rollback_timer() {{ record cancel_rollback_timer; }}
+write_network_config() {{ record unexpected_network_edit; return 92; }}
+write_hba() {{ record unexpected_hba_edit; return 93; }}
+run_replacement() {{ record "$@"; }}
+verify_local() {{ record verify_local; [[ "$FAIL_READINESS" != 1 ]]; }}
+rollback_on_error() {{ record rollback_on_error; [[ -s "$PENDING_FILE" ]]; exit 94; }}
+docker() {{
+  case "$*" in
+    'container inspect postgres-rollback-pre-ingress') return 1 ;;
+    *'{{{{.State.Running}}}}') printf false ;;
+    *'.Config.Cmd'*) printf '%s\\n' postgres -c 'listen_addresses=10.0.0.2';;
+    *'{{{{.Image}}}}'|*'{{{{.Id}}}}') printf '%s\\n' "$actual_image" ;;
+    *) record "$*" ;;
+  esac
+}}
+{functions}
+stage mount-cold 4096
+"""
+    accepted = subprocess.run(
+        ["bash", "-s"],
+        input=script,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "FAIL_READINESS": "0"},
+    )
+    assert accepted.returncode == 0, accepted.stderr
+    expected_actions = [
+        "validate_backup",
+        "validate_container_contract",
+        "snapshot_hba",
+        "arm_rollback_timer",
+        "rename postgres postgres-rollback-pre-ingress",
+        "/existing-pgdata postgres -c listen_addresses=10.0.0.2",
+        "verify_local",
+        "verify_local",
+        "cancel_rollback_timer",
+        "Committed PostgreSQL container configuration",
+    ]
+    assert accepted.stdout.splitlines() == expected_actions
+    assert not pending.exists()
+
+    rejected = subprocess.run(
+        ["bash", "-s"],
+        input=script,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "FAIL_READINESS": "1"},
+    )
+    assert rejected.returncode == 94, rejected.stderr
+    assert rejected.stdout.splitlines()[-1] == "rollback_on_error"
+    assert "cancel_rollback_timer" not in rejected.stdout
 
 
 def test_postgresql_stage_rejects_an_old_hba_before_pending_state(tmp_path: Path) -> None:

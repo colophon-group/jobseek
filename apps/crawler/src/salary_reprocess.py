@@ -136,6 +136,7 @@ def _load_env_local() -> None:
 
 def _country_rows_sql(limit: int | None, include_inactive: bool = False) -> str:
     """Return the per-country candidate query."""
+    postings = "public.job_posting_with_inactive_payload" if include_inactive else "job_posting"
     active_clause = "" if include_inactive else " AND jp.is_active"
     sql = f"""
         SELECT jp.id,
@@ -144,7 +145,7 @@ def _country_rows_sql(limit: int | None, include_inactive: bool = False) -> str:
                jp.locales,
                jp.is_active,
                d.html
-          FROM job_posting jp
+          FROM {postings} jp
           JOIN LATERAL (
               SELECT html
                 FROM descriptions
@@ -209,7 +210,7 @@ async def _before_counts(
                        COUNT(*) FILTER (WHERE NOT is_active) AS inactive_total,
                        COUNT(*) FILTER (WHERE NOT is_active AND salary_eur > 0)
                            AS inactive_covered
-                  FROM job_posting
+                  FROM public.job_posting_with_inactive_payload
                  WHERE location_ids && $1::int[]
                 """,
                 ids,
@@ -251,9 +252,9 @@ async def _iter_country_rows(
     """Yield keyset batches without a transaction spanning client processing.
 
     Default scope is active postings only. ``include_inactive=True`` (issue
-    #3359) drops the ``is_active`` predicate so closed/historical postings
-    are reprocessed too. Closed postings retain their ``descriptions`` rows,
-    so the same LATERAL JOIN resolves the primary-locale HTML.
+    #3359) adds inactive postings through the archive-aware view. Closed
+    postings retain their ``descriptions`` rows, so the same LATERAL JOIN
+    resolves the primary-locale HTML using the restored locale.
     """
     remaining = limit
     after_id = None

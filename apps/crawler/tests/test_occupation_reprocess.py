@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from unittest.mock import AsyncMock
 
 import src.occupation_reprocess as occupation_reprocess
 from src.cli import parse_args
@@ -27,12 +28,13 @@ def test_candidate_sql_defaults_to_active_and_includes_nulls() -> None:
         )
     )
 
+    assert "FROM job_posting jp" in sql
     assert "AND jp.is_active" in sql
     assert "o.slug = ANY($1::text[]) OR jp.occupation_id IS NULL" in sql
     assert "LIMIT" not in sql
 
 
-def test_candidate_sql_include_inactive_drops_only_active_predicate() -> None:
+def test_candidate_sql_include_inactive_reads_archived_titles() -> None:
     sql = _compact(
         _candidate_rows_sql(
             limit=50,
@@ -41,8 +43,33 @@ def test_candidate_sql_include_inactive_drops_only_active_predicate() -> None:
         )
     )
 
+    assert "FROM public.job_posting_with_inactive_payload jp" in sql
+    assert "jp.titles[1] AS title" in sql
+    assert "WHERE jp.titles[1] IS NOT NULL" in sql
     assert "AND jp.is_active" not in sql
+    assert "ORDER BY jp.first_seen_at DESC NULLS LAST, jp.id" in sql
     assert "LIMIT 50" in sql
+    assert _compact(occupation_reprocess._UPDATE_SQL).startswith("UPDATE job_posting ")
+    assert "occupation_id IS NOT DISTINCT FROM $3" in occupation_reprocess._UPDATE_SQL
+
+
+async def test_candidate_counts_select_the_same_scope_as_candidate_rows() -> None:
+    conn = AsyncMock()
+    conn.fetch.return_value = [{"slug": "data-analyst", "count": 2}]
+
+    for include_inactive, source in (
+        (False, "job_posting"),
+        (True, "public.job_posting_with_inactive_payload"),
+    ):
+        counts = await occupation_reprocess._before_counts(
+            conn, ("data-analyst",), include_inactive, include_nulls=False
+        )
+        sql, slugs = conn.fetch.await_args.args
+        assert counts == {"data-analyst": 2}
+        assert slugs == ["data-analyst"]
+        assert f"FROM {source} jp" in _compact(sql)
+        assert "WHERE jp.titles[1] IS NOT NULL" in _compact(sql)
+        assert ("AND jp.is_active" in _compact(sql)) is not include_inactive
 
 
 def test_candidate_sql_can_skip_null_backfill_scope() -> None:

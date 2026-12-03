@@ -50,6 +50,7 @@ class RawPosting:
 async def load_posting(pool: asyncpg.Pool, posting_id: str) -> RawPosting | None:
     """Load the posting row + the first description that matches the posting locale.
 
+    A previously sampled posting can be archived before preparation.
     The join is forgiving — ``posting.locales[]`` may use short codes (``en``)
     or region-tagged codes (``en_US``) and ``descriptions.locale`` can be
     either. We match on language-prefix (first 2 chars).
@@ -65,7 +66,7 @@ async def load_posting(pool: asyncpg.Pool, posting_id: str) -> RawPosting | None
             first_seen_at,
             COALESCE(titles[1], '') AS title_raw,
             COALESCE(locales[1], 'en') AS locale
-          FROM job_posting
+          FROM public.job_posting_with_inactive_payload
           WHERE id = $1 AND NOT tdm_reserved
         ),
         d AS (

@@ -17,6 +17,9 @@ POSTGRES_SHM_BYTES=1073741824
 POSTGRES_LOG_DRIVER=json-file
 POSTGRES_LOG_MAX_SIZE=50m
 POSTGRES_LOG_MAX_FILES=3
+COLD_HOST_PATH=/var/lib/jobseek-postgresql/cold-tablespaces/jobseek_posting_archive
+COLD_CONTAINER_PATH=/var/lib/postgresql/cold/jobseek_posting_archive
+COLD_BIND=()
 
 if [[ -f "$NETWORK_CONFIG" ]]; then
   # shellcheck disable=SC1090
@@ -27,6 +30,72 @@ if [[ -f "$NETWORK_CONFIG" ]]; then
     exit 1
   }
 fi
+
+fail() {
+  echo "ERROR: $*" >&2
+  exit 1
+}
+
+cold_mount_spec() {
+  docker inspect "$1" --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/cold/jobseek_posting_archive"}}{{.Type}}|{{.Source}}|{{.RW}}{{end}}{{end}}'
+}
+
+prepare_cold_mount() {
+  local data="$1" container="$2" minimum_bytes="${3:-1}" mount root_device ownership blocks block_bytes inodes
+  local link registered=0
+  COLD_BIND=()
+  [[ -d "$data/pg_tblspc" ]] || fail "PostgreSQL data directory cannot be attested"
+  # Only the protected cold bind survives container replacement. Reject any
+  # other registration before stopping or removing a container.
+  for link in "$data"/pg_tblspc/*; do
+    [[ -e "$link" || -L "$link" ]] || continue
+    [[ -L "$link" && "$(readlink "$link")" == "$COLD_CONTAINER_PATH" && "$registered" == 0 ]] ||
+      fail "unrecognized registered PostgreSQL tablespace path"
+    registered=1
+  done
+  mount="$(cold_mount_spec "$container")" || return 1
+  [[ -z "$mount" || "$mount" == "bind|$COLD_HOST_PATH|true" ]] ||
+    fail "unexpected PostgreSQL cold mount on $container"
+  if [[ -z "$mount" && ! -e "$COLD_HOST_PATH" && ! -L "$COLD_HOST_PATH" && "$registered" == 0 ]]; then
+    return 0
+  fi
+  [[ -d "$COLD_HOST_PATH" && "$(readlink -f "$COLD_HOST_PATH")" == "$COLD_HOST_PATH" ]] ||
+    fail "PostgreSQL cold mount source is missing or symlinked"
+  root_device="$(stat -c %d /)"
+  [[ "$(stat -c %d "$COLD_HOST_PATH")" == "$root_device" && "$(stat -c %d "$data")" != "$root_device" ]] ||
+    fail "PostgreSQL cold mount must be on root and off the PGDATA device"
+  ownership="$(stat -c '%u:%g:%a' "$COLD_HOST_PATH")"
+  [[ "$ownership" == "$(stat -c '%u:%g' "$data"):700" ]] ||
+    fail "PostgreSQL cold mount must match PGDATA ownership and have mode 0700"
+  local parent owner mode
+  for parent in "$(dirname "$COLD_HOST_PATH")" "$(dirname "$(dirname "$COLD_HOST_PATH")")"; do
+    read -r owner mode < <(stat -c '%u %a' "$parent")
+    [[ "$owner" == 0 && "$mode" =~ ^[0-7]{3,4}$ && $((8#$mode & 0022)) -eq 0 ]] ||
+      fail "PostgreSQL cold mount parents must be root-controlled"
+  done
+  read -r blocks block_bytes inodes < <(stat -f -c '%a %S %d' "$COLD_HOST_PATH")
+  [[ "$blocks" =~ ^[0-9]+$ && "$block_bytes" =~ ^[0-9]+$ && "$inodes" =~ ^[0-9]+$ ]] ||
+    fail "cannot measure PostgreSQL cold mount free blocks and inodes"
+  (( blocks * block_bytes >= minimum_bytes && inodes > 0 )) ||
+    fail "PostgreSQL cold mount has insufficient free bytes or inodes"
+  if [[ "$registered" == 1 ]]; then
+    [[ -n "$mount" ]] || fail "refusing to start PostgreSQL without its registered cold tablespace mount"
+    compgen -G "$COLD_HOST_PATH/PG_16_*" >/dev/null ||
+      fail "registered PostgreSQL cold tablespace files are missing"
+  fi
+  COLD_BIND=(--mount "type=bind,src=$COLD_HOST_PATH,dst=$COLD_CONTAINER_PATH")
+}
+
+verify_cold_mount() {
+  local container="$1"
+  if [[ -n "${COLD_BIND[0]:-}" ]]; then
+    [[ "$(cold_mount_spec "$container")" == "bind|$COLD_HOST_PATH|true" ]] ||
+      fail "replacement PostgreSQL cold bind is absent"
+    [[ "$(docker exec --user postgres "$container" stat -c '%d:%i' "$COLD_CONTAINER_PATH")" == "$(stat -c '%d:%i' "$COLD_HOST_PATH")" ]] ||
+      fail "PostgreSQL cold bind is backed by a different directory"
+    docker exec --user postgres "$container" test -w "$COLD_CONTAINER_PATH"
+  fi
+}
 
 usage() {
   echo "Usage: $0 <apply|rollback|finalize>" >&2
@@ -45,12 +114,14 @@ wait_ready() {
 
 rollback() {
   if docker container inspect "$ROLLBACK_NAME" >/dev/null 2>&1; then
+    prepare_cold_mount "$DATA_DIR" "$ROLLBACK_NAME" || return 1
     docker rm -f "$CURRENT_NAME" >/dev/null 2>&1 || true
     docker rename "$ROLLBACK_NAME" "$CURRENT_NAME"
     docker start "$CURRENT_NAME" >/dev/null
     wait_ready
     echo "Restored the original PostgreSQL container"
   elif docker container inspect "$CURRENT_NAME" >/dev/null 2>&1; then
+    prepare_cold_mount "$DATA_DIR" "$CURRENT_NAME" || return 1
     docker start "$CURRENT_NAME" >/dev/null
     wait_ready
     echo "Restarted the unchanged PostgreSQL container"
@@ -75,7 +146,12 @@ apply() {
     return 1
   fi
 
-  local current_version target_version
+  prepare_cold_mount "$DATA_DIR" "$CURRENT_NAME" || return 1
+  local current_mount current_version target_version
+  current_mount="$(cold_mount_spec "$CURRENT_NAME")"
+  if [[ -n "$current_mount" ]]; then
+    verify_cold_mount "$CURRENT_NAME"
+  fi
   current_version="$(docker exec "$CURRENT_NAME" postgres --version)"
   target_version="$(docker run --rm --entrypoint postgres "$TARGET_IMAGE" --version)"
   [[ "$target_version" == "$current_version" ]]
@@ -129,6 +205,7 @@ apply() {
     --volume "$CONFIG_DIR/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro" \
     --volume "$SPOOL_DIR:/var/spool/pgbackrest" \
     --volume "$REPOSITORY_DIR:$REPOSITORY_DIR" \
+    ${COLD_BIND[@]+"${COLD_BIND[@]}"} \
     "$TARGET_IMAGE" \
     postgres \
       -c "listen_addresses=${POSTGRES_LISTEN_ADDRESSES}" \
@@ -148,6 +225,7 @@ apply() {
       -c 'archive_timeout=60s' >/dev/null
 
   wait_ready
+  verify_cold_mount "$CURRENT_NAME"
   [[ "$(docker inspect "$CURRENT_NAME" --format '{{.HostConfig.ShmSize}}')" == "$POSTGRES_SHM_BYTES" ]]
   [[ "$(docker inspect "$CURRENT_NAME" --format '{{.HostConfig.LogConfig.Type}}')" == "$POSTGRES_LOG_DRIVER" ]]
   [[ "$(docker inspect "$CURRENT_NAME" --format '{{index .HostConfig.LogConfig.Config "max-size"}}')" == "$POSTGRES_LOG_MAX_SIZE" ]]
@@ -175,6 +253,8 @@ case "${1:-}" in
     rollback
     ;;
   finalize)
+    prepare_cold_mount "$DATA_DIR" "$CURRENT_NAME"
+    verify_cold_mount "$CURRENT_NAME"
     [[ "$(docker inspect "$CURRENT_NAME" --format '{{.Config.Image}}')" == "$TARGET_IMAGE" ]]
     [[ "$(docker inspect "$CURRENT_NAME" --format '{{.HostConfig.ShmSize}}')" == "$POSTGRES_SHM_BYTES" ]]
     [[ "$(docker inspect "$CURRENT_NAME" --format '{{.HostConfig.LogConfig.Type}}')" == "$POSTGRES_LOG_DRIVER" ]]

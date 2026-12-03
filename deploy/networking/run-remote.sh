@@ -6,7 +6,7 @@ umask 077
 MODE="${1:-}"
 ROLE="${2:-}"
 case "$MODE" in
-  audit|stage|verify-private-paths|rollback|commit|install-feed-role|audit-feed-role) ;;
+  audit|stage|verify-private-paths|rollback|commit|install-feed-role|audit-feed-role|mount-cold) ;;
   *) exit 2 ;;
 esac
 case "$ROLE" in
@@ -55,17 +55,107 @@ remote() {
 
 require_private_ipv4() {
   local value="$1"
-  [[ "$value" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
+  [[ "$value" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
   [[ "$value" =~ ^10\. || "$value" =~ ^192\.168\. || "$value" =~ ^172\.(1[6-9]|2[0-9]|3[01])\. ]]
 }
 
 require_deploy_identity() {
   local deploy_sha="$1"
   local stage_id="$2"
-  [[ "$deploy_sha" =~ ^[0-9a-f]{40}$ ]]
-  [[ "$stage_id" =~ ^[0-9a-f]{40}-[0-9]+-[0-9]+$ ]]
+  [[ "$deploy_sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [[ "$stage_id" =~ ^[0-9a-f]{40}-[0-9]+-[0-9]+$ ]] || return 1
   [[ "$stage_id" == "$deploy_sha"-* ]]
 }
+
+if [[ "$MODE" == mount-cold ]]; then
+  [[ "$ROLE" == postgresql && $# -eq 7 ]] || exit 2
+  deploy_sha="$3"
+  stage_id="$4"
+  crawler_private_ip="$5"
+  postgres_private_ip="$6"
+  minimum_bytes="$7"
+  require_deploy_identity "$deploy_sha" "$stage_id" || exit 2
+  require_private_ipv4 "$crawler_private_ip" || exit 2
+  require_private_ipv4 "$postgres_private_ip" || exit 2
+  [[ "$minimum_bytes" =~ ^[1-9][0-9]{0,14}$ ]] || exit 2
+
+  require_current_main() {
+    local main_sha
+    [[ "${GITHUB_REF:-}" == refs/heads/main && "${GITHUB_SHA:-}" == "$deploy_sha" ]] || return 1
+    [[ "$(git rev-parse HEAD)" == "$deploy_sha" ]] || return 1
+    main_sha="$(git ls-remote origin refs/heads/main | awk '{print $1}')" || return 1
+    [[ "$main_sha" == "$deploy_sha" ]]
+  }
+  require_current_main || {
+    echo "mount-cold requires the exact current merged main revision" >&2
+    exit 1
+  }
+  hardener=deploy/networking/harden-postgresql.sh
+  [[ -f "$hardener" && ! -L "$hardener" ]] || exit 1
+  artifact="$ssh_root/harden-postgresql.sh"
+  git show "$deploy_sha:$hardener" >"$artifact" || exit 1
+  cmp -s -- "$artifact" "$hardener" || exit 1
+  hardener_sha="$(sha256sum "$artifact" | awk '{print $1}')" || exit 1
+  [[ "$hardener_sha" =~ ^[0-9a-f]{64}$ ]] || exit 1
+
+  remote 5m "bash -s -- '$stage_id'" <<'REMOTE_COLD_PREPARE' || exit "$?"
+set -euo pipefail
+umask 077
+stage_id="$1"
+[[ "$stage_id" =~ ^[0-9a-f]{40}-[0-9]+-[0-9]+$ ]] || exit 2
+for directory in /var/lib/jobseek-ingress /var/lib/jobseek-ingress/staging; do
+  if [[ ! -e "$directory" && ! -L "$directory" ]]; then
+    install -d -o root -g root -m 0700 -- "$directory" || exit 1
+  fi
+  [[ -d "$directory" && ! -L "$directory" ]] || exit 1
+  [[ "$(stat -c '%u:%g:%a' -- "$directory")" == 0:0:700 ]] || exit 1
+done
+stage="/var/lib/jobseek-ingress/staging/$stage_id"
+[[ ! -e "$stage" && ! -L "$stage" ]] || exit 1
+install -d -o root -g root -m 0700 -- "$stage"
+REMOTE_COLD_PREPARE
+  stage="/var/lib/jobseek-ingress/staging/$stage_id"
+  remote 5m "set -euC; umask 077; cat > '$stage/harden-postgresql.sh'" <"$artifact" || exit "$?"
+
+  require_current_main || {
+    echo "mount-cold requires the exact current merged main revision" >&2
+    exit 1
+  }
+  remote 20m \
+    "bash -s -- '$stage_id' '$crawler_private_ip' '$postgres_private_ip' '$minimum_bytes' '$hardener_sha'" \
+    <<'REMOTE_COLD_MOUNT' || exit "$?"
+set -euo pipefail
+stage_id="$1"
+crawler_private_ip="$2"
+postgres_private_ip="$3"
+minimum_bytes="$4"
+hardener_sha="$5"
+[[ "$stage_id" =~ ^[0-9a-f]{40}-[0-9]+-[0-9]+$ ]] || exit 2
+for value in "$crawler_private_ip" "$postgres_private_ip"; do
+  [[ "$value" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || exit 2
+done
+[[ "$minimum_bytes" =~ ^[1-9][0-9]{0,14}$ && "$hardener_sha" =~ ^[0-9a-f]{64}$ ]] || exit 2
+stage="/var/lib/jobseek-ingress/staging/$stage_id"
+for directory in /var/lib/jobseek-ingress /var/lib/jobseek-ingress/staging "$stage"; do
+  [[ -d "$directory" && ! -L "$directory" ]] || exit 1
+  [[ "$(stat -c '%u:%g:%a' -- "$directory")" == 0:0:700 ]] || exit 1
+done
+hardener="$stage/harden-postgresql.sh"
+[[ -f "$hardener" && ! -L "$hardener" ]] || exit 1
+[[ "$(stat -c '%u:%g:%a' -- "$hardener")" == 0:0:600 ]] || exit 1
+[[ "$(sha256sum "$hardener" | awk '{print $1}')" == "$hardener_sha" ]] || exit 1
+trap 'rm -f -- "$hardener"; rmdir -- "$stage"' EXIT
+env \
+  JOBSEEK_CRAWLER_PRIVATE_IP="$crawler_private_ip" \
+  JOBSEEK_POSTGRES_PRIVATE_IP="$postgres_private_ip" \
+  bash --noprofile --norc "$hardener" mount-cold "$minimum_bytes" || exit "$?"
+installed=/usr/local/sbin/jobseek-postgresql-network
+[[ -f "$installed" && ! -L "$installed" ]] || exit 1
+[[ "$(stat -c '%u:%g:%a' -- "$installed")" == 0:0:755 ]] || exit 1
+[[ "$(sha256sum "$installed" | awk '{print $1}')" == "$hardener_sha" ]] || exit 1
+REMOTE_COLD_MOUNT
+  exit 0
+fi
 
 if [[ "$MODE" == audit-feed-role ]]; then
   [[ "$ROLE" == postgresql && $# -eq 3 ]]
@@ -102,9 +192,11 @@ REMOTE_FEED_AUDIT
 fi
 
 if [[ "$MODE" == install-feed-role ]]; then
-  [[ "$ROLE" == postgresql && $# -eq 4 ]]
+  [[ "$ROLE" == postgresql && ( $# -eq 4 || $# -eq 5 ) ]] || exit 2
   stage_id="$3"
   crawler_private_ip="$4"
+  compressed_scratch="${5:-false}"
+  [[ "$compressed_scratch" == true || "$compressed_scratch" == false ]] || exit 2
   [[ "$stage_id" =~ ^[0-9a-f]{40}-[0-9]+-[0-9]+$ ]]
   require_private_ipv4 "$crawler_private_ip"
   installer=deploy/networking/justup-feed-readonly-role.py
@@ -148,7 +240,7 @@ REMOTE_FEED_PREPARE
       "set -e; umask 077; tar --extract --file - --directory '$stage' --no-same-owner --no-same-permissions --keep-old-files; chmod 0600 '$stage/$installer' '$stage/$conformance' '$stage/$drill'"
 
   remote 5h \
-    "bash -s -- '$stage_id' '$crawler_private_ip' '$installer_sha' '$conformance_sha' '$drill_sha'" \
+    "bash -s -- '$stage_id' '$crawler_private_ip' '$installer_sha' '$conformance_sha' '$drill_sha' '$compressed_scratch'" \
     <<'REMOTE_FEED_ATTEST'
 set -euo pipefail
 stage_id="$1"
@@ -156,6 +248,12 @@ crawler_private_ip="$2"
 installer_sha="$3"
 conformance_sha="$4"
 drill_sha="$5"
+compressed=()
+case "$6" in
+  true) compressed=(--compressed-scratch) ;;
+  false) ;;
+  *) exit 2 ;;
+esac
 [[ "$stage_id" =~ ^[0-9a-f]{40}-[0-9]+-[0-9]+$ ]]
 [[ "$crawler_private_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
 [[ "$installer_sha" =~ ^[0-9a-f]{64}$ && "$conformance_sha" =~ ^[0-9a-f]{64}$ ]]
@@ -177,7 +275,7 @@ python3 "$conformance" --role postgresql \
 install -o root -g root -m 0700 "$installer" /usr/local/sbin/jobseek-justup-feed-role
 [[ "$(sha256sum /usr/local/sbin/jobseek-justup-feed-role | awk '{print $1}')" == "$installer_sha" ]]
 python3 /usr/local/sbin/jobseek-justup-feed-role attest-restore \
-  --drill-path "$drill" --drill-sha256 "$drill_sha"
+  --drill-path "$drill" --drill-sha256 "$drill_sha" ${compressed[@]+"${compressed[@]}"}
 REMOTE_FEED_ATTEST
 
   # The isolated restore can take hours. A moving main ref cannot authorize DDL.

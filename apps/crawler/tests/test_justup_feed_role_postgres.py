@@ -309,6 +309,78 @@ def test_reader_denials_and_snapshot_sql(
         asyncio.run(check_changes())
 
 
+def test_existing_feed_role_reads_only_the_archive_projection_allowlist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with database() as (cli, port, _sock, data):
+        setup_schema(cli, data, taxonomy=False)
+        install_reader(cli, monkeypatch)
+        assert not role.audit()[0]["archiveProjectionPresent"]
+
+        columns = {
+            "titles": "ARRAY['Archived role']::text[]",
+            "locales": "ARRAY['fr']::text[]",
+            "location_ids": "ARRAY[42]::integer[]",
+            "location_types": "ARRAY['remote']::text[]",
+        }
+        select_list = ", ".join(
+            f"{columns[name]} AS {name}" if name in columns else name
+            for name in sorted(role.ARCHIVE_POSTING_COLUMNS | {"enrichment"})
+        )
+        assert (
+            command(
+                cli,
+                sql=f"""
+            UPDATE job_posting SET is_active=false, titles='{{}}', locales='{{}}',
+              location_ids=NULL, location_types=NULL;
+            CREATE VIEW {role.ARCHIVE_POSTING_VIEW} AS SELECT {select_list} FROM job_posting;
+        """,
+            ).returncode
+            == 0
+        )
+        assert role.audit()[0]["archiveProjectionPresent"]
+        assert not role.audit()[0]["archiveProjectionGranted"]
+
+        install_reader(cli, monkeypatch)
+        assert role.audit()[0]["archiveProjectionGranted"]
+
+        async def prove() -> None:
+            async with asyncpg.create_pool(
+                host="127.0.0.1",
+                port=port,
+                user=role.ROLE,
+                password=PASSWORD,
+                database="crawler",
+                min_size=1,
+                max_size=1,
+            ) as pool:
+                with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                    await pool.fetchval(f"SELECT enrichment FROM {role.ARCHIVE_POSTING_VIEW}")
+                scope = {"kind": "all_eligible"}
+                state = {
+                    "schemaVersion": 1,
+                    "scope": scope,
+                    "cursor": feed.cursor(datetime.now(UTC) - timedelta(days=2)),
+                    "pending": None,
+                }
+                spool = tmp_path / "archive-changes-spool"
+                spool.mkdir(mode=0o700)
+                batch = await feed.build_batch(pool, spool, state, False, None, scope)
+                manifest_path = spool / batch["manifest"]
+                manifest = json.loads(manifest_path.read_text())
+                assert manifest["kind"] == "changes"
+                assert manifest["rows"] == 1
+                part = json.loads((manifest_path.parent / manifest["parts"][0]["file"]).read_text())
+                row = part["rows"][0]
+                assert row["active"] is False
+                assert row["title"] == "Archived role"
+                assert row["locales"] == ["fr"]
+                assert row["locationDirectIds"] == [42]
+                assert row["locationTypes"] == ["remote"]
+
+        asyncio.run(prove())
+
+
 def test_privileged_cutoff_sees_writer_without_exposing_session_query(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

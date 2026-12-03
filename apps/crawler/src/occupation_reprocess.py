@@ -100,6 +100,7 @@ def _candidate_rows_sql(
     include_nulls: bool,
 ) -> str:
     """Return the candidate-row query for occupation reprocessing."""
+    postings = "public.job_posting_with_inactive_payload" if include_inactive else "job_posting"
     active_clause = "" if include_inactive else "AND jp.is_active"
     null_clause = "OR jp.occupation_id IS NULL" if include_nulls else ""
     sql = f"""
@@ -109,7 +110,7 @@ def _candidate_rows_sql(
                o.slug AS old_slug,
                jp.is_active,
                jp.first_seen_at
-          FROM job_posting jp
+          FROM {postings} jp
           LEFT JOIN occupation o ON o.id = jp.occupation_id
          WHERE jp.titles[1] IS NOT NULL
            {active_clause}
@@ -154,12 +155,13 @@ async def _before_counts(
     include_inactive: bool,
     include_nulls: bool,
 ) -> dict[str, int]:
+    postings = "public.job_posting_with_inactive_payload" if include_inactive else "job_posting"
     active_clause = "" if include_inactive else "AND jp.is_active"
     null_clause = "OR jp.occupation_id IS NULL" if include_nulls else ""
     rows = await conn.fetch(
         f"""
         SELECT COALESCE(o.slug, 'NULL') AS slug, COUNT(*)::int AS count
-          FROM job_posting jp
+          FROM {postings} jp
           LEFT JOIN occupation o ON o.id = jp.occupation_id
          WHERE jp.titles[1] IS NOT NULL
            {active_clause}

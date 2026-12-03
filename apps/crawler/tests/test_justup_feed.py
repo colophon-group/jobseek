@@ -87,10 +87,13 @@ class FakeAcquire:
 
 
 class FakeConnection:
-    def __init__(self, row=None, *, committed=False, taxonomy_table_count=4):
+    def __init__(
+        self, row=None, *, committed=False, taxonomy_table_count=4, archive_projection=False
+    ):
         self.row = row
         self.writer_committed = committed
         self.taxonomy_table_count = taxonomy_table_count
+        self.archive_projection = archive_projection
         self.visible = False
         self.events = []
 
@@ -101,6 +104,8 @@ class FakeConnection:
     async def fetchval(self, sql, *args):
         if sql == feed.TAXONOMY_TABLE_COUNT_SQL:
             return self.taxonomy_table_count
+        if sql == feed.ARCHIVE_POSTING_VIEW_SQL:
+            return self.archive_projection
         assert sql == feed.SOURCE_COUNT_SQL
         return int(
             self.visible
@@ -113,7 +118,11 @@ class FakeConnection:
         if self.row is None or not self.visible:
             return []
         row = self.row
-        if sql in (feed.SNAPSHOT_SQL_NO_TAXONOMY, feed.CHANGES_SQL_NO_TAXONOMY):
+        if sql in (
+            feed.SNAPSHOT_SQL_NO_TAXONOMY,
+            feed.CHANGES_SQL_NO_TAXONOMY,
+            feed.ARCHIVE_CHANGES_SQL_NO_TAXONOMY,
+        ):
             row = dict(row)
             row.update(
                 location_names=[None] * len(row["location_ids"] or []),
@@ -123,7 +132,19 @@ class FakeConnection:
             )
         if sql in (feed.SNAPSHOT_SQL, feed.SNAPSHOT_SQL_NO_TAXONOMY):
             return [row] if row["is_active"] and row["updated_at"] < args[1] else []
-        if sql in (feed.CHANGES_SQL, feed.CHANGES_SQL_NO_TAXONOMY):
+        if sql in (
+            feed.CHANGES_SQL,
+            feed.CHANGES_SQL_NO_TAXONOMY,
+            feed.ARCHIVE_CHANGES_SQL,
+            feed.ARCHIVE_CHANGES_SQL_NO_TAXONOMY,
+        ):
+            assert self.archive_projection == (
+                sql
+                in (
+                    feed.ARCHIVE_CHANGES_SQL,
+                    feed.ARCHIVE_CHANGES_SQL_NO_TAXONOMY,
+                )
+            )
             after = (args[0], str(args[1]))
             key = (row["updated_at"], row["id"])
             return [row] if after < key and key[0] < args[2] else []
@@ -146,6 +167,8 @@ class FakeManyConnection(FakeConnection):
     async def fetchval(self, sql, *args):
         if sql == feed.TAXONOMY_TABLE_COUNT_SQL:
             return self.taxonomy_table_count
+        if sql == feed.ARCHIVE_POSTING_VIEW_SQL:
+            return False
         assert sql == feed.SOURCE_COUNT_SQL
         return len(self.rows)
 
@@ -342,8 +365,13 @@ def test_changed_scope_requires_reconciliation_and_resets_batch_boundary(tmp_pat
     assert [item["id"] for item in rows] == [POSTING]
 
 
-def test_inactive_change_is_explicit_and_never_inferred_from_snapshot_absence(tmp_path):
+@pytest.mark.parametrize("archive_projection", [False, True])
+def test_inactive_change_is_explicit_and_never_inferred_from_snapshot_absence(
+    tmp_path,
+    archive_projection,
+):
     connection = FakeConnection(source_row(is_active=False), committed=True)
+    connection.archive_projection = archive_projection
     pool = FakePool(connection)
     scope = {"kind": "all_eligible"}
 

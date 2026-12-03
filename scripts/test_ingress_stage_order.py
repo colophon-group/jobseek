@@ -173,5 +173,223 @@ class FeedRoleAuditTests(unittest.TestCase):
                     )
 
 
+class ColdMountRouteTests(unittest.TestCase):
+    def test_workflow_routes_only_main_to_postgresql(self):
+        workflow = WORKFLOW.read_text()
+        job = workflow.split("\n  mount-postgresql-cold-storage:\n", 1)[1]
+        job = job.split("\n  feed-role-maintenance:", 1)[0]
+        ordinary = workflow.split("\n  control-plane-audit:\n", 1)[1]
+        ordinary = ordinary.split("\n  host-stage-or-audit:", 1)[0]
+        self.assertIn(
+            "github.ref == 'refs/heads/main' && inputs.action == 'mount-cold'", job
+        )
+        self.assertIn("environment: production", job)
+        self.assertIn("needs: validate", job)
+        self.assertIn("scripts/manage-hetzner-ingress.py audit", job)
+        self.assertNotIn("scripts/manage-hetzner-ingress.py apply", job)
+        self.assertNotIn("psql", job)
+        self.assertIn("mount-cold\n          postgresql\n", job)
+        self.assertIn("inputs.action != 'mount-cold'", ordinary)
+
+    def test_transport_binds_the_single_payload_to_current_main(self):
+        sha = "a" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            temporary = Path(directory)
+            binary_dir = temporary / "bin"
+            binary_dir.mkdir()
+            trace = temporary / "trace"
+            stage_reads = temporary / "main-check"
+            source = temporary / "from-commit"
+            artifact = temporary / "deploy/networking/harden-postgresql.sh"
+            artifact.parent.mkdir(parents=True)
+            artifact.write_bytes(b'#!/bin/bash\nprintf "fixture only\\n"\n')
+            source.write_bytes(artifact.read_bytes())
+            for name, body in {
+                "ssh-keygen": '#!/bin/sh\nprintf "synthetic host pin\\n"\n',
+                "timeout": '#!/bin/sh\nshift 4\nexec "$@"\n',
+                "ssh": """#!/bin/bash
+set -eu
+[[ "$*" == *'StrictHostKeyChecking=yes'* && "$*" == *'root@postgres.invalid'* ]]
+command="${!#}"
+printf '%s\\n' "$command" >> "$TRACE"
+if [[ "${SSH_FAILURE:-}" == "$command" ]]; then
+  exit 13
+fi
+if [[ "$command" == 'set -euC;'* ]]; then
+  cmp -s - "$FROM_COMMIT"
+else
+  cat >/dev/null
+fi
+""",
+                "git": """#!/bin/sh
+case "$1" in
+  rev-parse) printf '%s\\n' "$GITHUB_SHA" ;;
+  ls-remote)
+    if [ "${MOVE_AFTER_TRANSFER:-}" = true ] && [ -e "$MAIN_CHECK" ]; then
+      printf '%040d\\trefs/heads/main\\n' 0
+    else
+      touch "$MAIN_CHECK"
+      printf '%s\\trefs/heads/main\\n' "$GITHUB_SHA"
+    fi ;;
+  show)
+    test "$2" = "$GITHUB_SHA:deploy/networking/harden-postgresql.sh" &&
+      cat "$FROM_COMMIT" ;;
+  *) exit 21 ;;
+esac
+""",
+            }.items():
+                command = binary_dir / name
+                command.write_text(body)
+                command.chmod(0o700)
+            if shutil.which("sha256sum") is None:
+                command = binary_dir / "sha256sum"
+                command.write_text('#!/bin/sh\nexec shasum -a 256 "$@"\n')
+                command.chmod(0o700)
+            env = {
+                **os.environ,
+                "PATH": f"{binary_dir}:{os.environ['PATH']}",
+                "GITHUB_REF": "refs/heads/main",
+                "GITHUB_SHA": sha,
+                "LC_ALL": "C",
+                "TARGET_HOST": "postgres.invalid",
+                "SSH_PRIVATE_KEY": "synthetic key",
+                "SSH_KNOWN_HOSTS": "synthetic host pin",
+                "RUNNER_TEMP": directory,
+                "TRACE": str(trace),
+                "FROM_COMMIT": str(source),
+                "MAIN_CHECK": str(stage_reads),
+            }
+
+            def run(role="postgresql", minimum="4294967296", **override):
+                crawler_host = override.pop("crawler_host", "10.0.0.1")
+                token = override.pop("token", f"{sha}-123-1")
+                trace.unlink(missing_ok=True)
+                stage_reads.unlink(missing_ok=True)
+                return subprocess.run(
+                    [
+                        "bash",
+                        str(TRANSPORT),
+                        "mount-cold",
+                        role,
+                        sha,
+                        token,
+                        crawler_host,
+                        "10.0.0.2",
+                        minimum,
+                    ],
+                    cwd=temporary,
+                    env={**env, **override},
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
+
+            accepted = run()
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            commands = trace.read_text().splitlines()
+            digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+            self.assertEqual(len(commands), 3)
+            self.assertEqual(commands[0], f"bash -s -- '{sha}-123-1'")
+            self.assertEqual(
+                commands[1],
+                "set -euC; umask 077; cat > "
+                f"'/var/lib/jobseek-ingress/staging/{sha}-123-1/harden-postgresql.sh'",
+            )
+            self.assertEqual(
+                commands[2],
+                f"bash -s -- '{sha}-123-1' '10.0.0.1' '10.0.0.2' '4294967296' '{digest}'",
+            )
+            for rejected in (
+                {"role": "typesense"},
+                {"minimum": ""},
+                {"minimum": "10;echo untrusted"},
+                {"crawler_host": "10.;echo untrusted"},
+                {"token": f"{sha}-123;echo untrusted"},
+                {"GITHUB_REF": "refs/heads/development"},
+            ):
+                with self.subTest(rejected=rejected):
+                    self.assertNotEqual(run(**rejected).returncode, 0)
+                    self.assertFalse(trace.exists())
+
+            for index in range(len(commands)):
+                with self.subTest(failing_connection=index):
+                    self.assertEqual(run(SSH_FAILURE=commands[index]).returncode, 13)
+                    self.assertEqual(
+                        trace.read_text().splitlines(), commands[: index + 1]
+                    )
+
+            moved = run(MOVE_AFTER_TRANSFER="true")
+            self.assertNotEqual(moved.returncode, 0)
+            self.assertEqual(trace.read_text().splitlines(), commands[:2])
+            artifact.write_text("local changes")
+            self.assertNotEqual(run().returncode, 0)
+            self.assertFalse(trace.exists())
+
+    def test_remote_check_rejects_tampered_artifact_before_mount(self):
+        script = TRANSPORT.read_text().split("<<'REMOTE_COLD_MOUNT'", 1)[1]
+        script = script.split("\n", 1)[1].split("\nREMOTE_COLD_MOUNT", 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            temporary = Path(directory)
+            stage_id = "a" * 40 + "-123-1"
+            root = temporary / "ingress"
+            stage = root / "staging" / stage_id
+            stage.mkdir(parents=True)
+            for folder in (root, stage.parent, stage):
+                folder.chmod(0o700)
+            installed = temporary / "installed"
+            artifact = stage / "harden-postgresql.sh"
+            script = script.replace("/var/lib/jobseek-ingress", str(root))
+            script = script.replace(
+                "/usr/local/sbin/jobseek-postgresql-network", str(installed)
+            )
+            script = script.replace("0:0:", f"{os.getuid()}:{os.getgid()}:")
+            if sys.platform == "darwin":
+                script = script.replace("stat -c '%u:%g:%a' --", "stat -f '%u:%g:%Lp'")
+            if shutil.which("sha256sum") is None:
+                script = script.replace("sha256sum", "shasum -a 256")
+            payload = (
+                "#!/bin/bash\nset -euo pipefail\n"
+                '[[ "$*" == "mount-cold 4294967296" ]]\n'
+                '[[ "$JOBSEEK_CRAWLER_PRIVATE_IP" == "10.0.0.1" ]]\n'
+                '[[ "$JOBSEEK_POSTGRES_PRIVATE_IP" == "10.0.0.2" ]]\n'
+                f'install -m 0755 "$0" {shlex.quote(str(installed))}\n'
+            ).encode()
+            digest = hashlib.sha256(payload).hexdigest()
+
+            def execute():
+                return subprocess.run(
+                    [
+                        "bash",
+                        "-s",
+                        "--",
+                        stage_id,
+                        "10.0.0.1",
+                        "10.0.0.2",
+                        "4294967296",
+                        digest,
+                    ],
+                    input=script,
+                    text=True,
+                    capture_output=True,
+                    timeout=8,
+                    check=False,
+                )
+
+            artifact.write_bytes(payload + b'printf "tampered"\n')
+            artifact.chmod(0o600)
+            self.assertNotEqual(execute().returncode, 0)
+            self.assertFalse(installed.exists())
+            artifact.write_bytes(payload)
+            artifact.chmod(0o644)
+            self.assertNotEqual(execute().returncode, 0)
+            self.assertFalse(installed.exists())
+            artifact.chmod(0o600)
+            restored = execute()
+            self.assertEqual(restored.returncode, 0, restored.stderr)
+            self.assertEqual(installed.read_bytes(), payload)
+            self.assertFalse(stage.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

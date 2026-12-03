@@ -29,6 +29,7 @@ from pathlib import Path
 ROLE = "justup_feed_readonly"
 OWNER = "justup_feed_cutoff_owner"
 VIEW = "justup_feed.uploaded_description"
+ARCHIVE_POSTING_VIEW = "public.job_posting_with_inactive_payload"
 INGRESS_PENDING = (
     Path("/var/lib/jobseek-ingress/pending"),
     Path("/var/lib/jobseek-ingress/postgresql/pending"),
@@ -41,6 +42,9 @@ ROLLBACK_UNITS = (
 )
 BACKUP_STATUS = Path("/var/lib/jobseek-backup/status/postgresql.json")
 RESTORE_STATUS = Path("/var/lib/jobseek-backup/status/postgresql-restore-drill.json")
+COLD_ARCHIVE_DIRECTORY = Path(
+    "/var/lib/jobseek-postgresql/cold-tablespaces/jobseek_posting_archive"
+)
 BACKUP_LOCK = Path("/run/jobseek-data-backup-postgresql.lock")
 BACKUP_MAX_AGE_SECONDS = 36 * 60 * 60
 RESTORE_MAX_AGE_SECONDS = 30 * 60
@@ -73,6 +77,11 @@ CORE_COLUMNS = {
         "seniority_id",
     },
 }
+ARCHIVE_POSTING_COLUMNS = CORE_COLUMNS["job_posting"]
+ARCHIVE_POSTING_GRANT_SQL = (
+    f"GRANT SELECT ({', '.join(sorted(ARCHIVE_POSTING_COLUMNS))}) "
+    f"ON TABLE {ARCHIVE_POSTING_VIEW} TO {ROLE};"
+)
 TAXONOMY_COLUMNS = {
     "location_name": {"location_id", "name", "is_display", "locale"},
     "location": {"id", "type"},
@@ -246,6 +255,29 @@ def protected_status(path: Path, *, uid: int = 0) -> dict[str, object]:
     return value
 
 
+def successful_backup_details(backup: dict[str, object]) -> dict[str, object]:
+    # The installed legacy writer recorded the successful backup identity at
+    # the top level. A present nested identity is always authoritative.
+    if "last_success_details" in backup:
+        details = backup["last_success_details"]
+    elif "backup_label" in backup and "repository_latest_stop_unix" in backup:
+        details = backup
+    else:
+        raise RoleError("PostgreSQL backup identity is missing.")
+    if not isinstance(details, dict):
+        raise RoleError("PostgreSQL backup identity is missing.")
+    return details
+
+
+def archive_restore_size(backup: dict[str, object]) -> int | None:
+    if not any(COLD_ARCHIVE_DIRECTORY.glob("PG_16_*")):
+        return None
+    size = successful_backup_details(backup).get("backup_database_bytes")
+    if type(size) is not int or not 0 < size < 10**15:
+        raise RoleError("The cold archive backup lacks a measured restore footprint.")
+    return size
+
+
 def fresh_backup_identity(backup: dict[str, object], checked_at: float) -> tuple[int, str, int]:
     if (
         backup.get("schema_version") != 1
@@ -262,16 +294,7 @@ def fresh_backup_identity(backup: dict[str, object], checked_at: float) -> tuple
         raise RoleError("PostgreSQL backup timestamp is invalid.")
     if attempt > last_success or not 0 <= checked_at - last_success <= BACKUP_MAX_AGE_SECONDS:
         raise RoleError("PostgreSQL backup evidence is stale.")
-    # The installed legacy writer recorded the successful backup identity at
-    # the top level. A present nested identity is always authoritative.
-    if "last_success_details" in backup:
-        details = backup["last_success_details"]
-    elif "backup_label" in backup and "repository_latest_stop_unix" in backup:
-        details = backup
-    else:
-        raise RoleError("PostgreSQL backup identity is missing.")
-    if not isinstance(details, dict):
-        raise RoleError("PostgreSQL backup identity is missing.")
+    details = successful_backup_details(backup)
     label = details.get("backup_label")
     stop = details.get("repository_latest_stop_unix")
     if (
@@ -400,9 +423,31 @@ def backup_operation_lock(path: Path = BACKUP_LOCK, *, uid: int = 0):
         raise RoleError("PostgreSQL backup lock cannot be acquired.") from exc
 
 
-def run_restore_drill(drill_path: Path, label: str, lock_fd: int) -> None:
+def run_restore_drill(
+    drill_path: Path,
+    label: str,
+    lock_fd: int,
+    *,
+    archive_bytes: int | None = None,
+    compressed_scratch: bool = False,
+) -> None:
     """Stop the whole drill process group gracefully on timeout or interruption."""
 
+    arguments = ["/bin/bash", str(drill_path)]
+    if compressed_scratch:
+        arguments.append("--compressed-scratch")
+    if archive_bytes is not None:
+        arguments.extend(("--tablespace-restore", str(archive_bytes)))
+    arguments.extend(("--backup-consistency", label))
+    environment = {
+        "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+        "LANG": "C",
+        "TZ": "UTC",
+        "HOME": "/nonexistent",
+        "JOBSEEK_POSTGRES_RESTORE_KEEP_FAILED": "false",
+    }
+    if compressed_scratch:
+        environment["JOBSEEK_POSTGRES_RESTORE_LOCK_FD"] = str(lock_fd)
     process: subprocess.Popen[bytes] | None = None
     interruption_requested = False
 
@@ -424,7 +469,7 @@ def run_restore_drill(drill_path: Path, label: str, lock_fd: int) -> None:
             # Defer an interruption until Popen returns its process handle.
             # Blocking these signals here would also block them in the drill.
             process = subprocess.Popen(
-                ("/bin/bash", str(drill_path), "--backup-consistency", label),
+                tuple(arguments),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -432,13 +477,7 @@ def run_restore_drill(drill_path: Path, label: str, lock_fd: int) -> None:
                 pass_fds=(lock_fd,),
                 # The reviewed drill defaults are part of capacity admission;
                 # never inherit alternate scratch, image or config paths.
-                env={
-                    "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
-                    "LANG": "C",
-                    "TZ": "UTC",
-                    "HOME": "/nonexistent",
-                    "JOBSEEK_POSTGRES_RESTORE_KEEP_FAILED": "false",
-                },
+                env=environment,
             )
             if interruption_requested:
                 raise RoleError("PostgreSQL restore drill was interrupted.")
@@ -477,12 +516,12 @@ def attest_restore(
     restore_path: Path = RESTORE_STATUS,
     lock_path: Path = BACKUP_LOCK,
     uid: int = 0,
+    compressed_scratch: bool = False,
 ) -> dict[str, object]:
     """Run the exact staged isolated drill and bind success to the latest backup."""
     with backup_operation_lock(lock_path, uid=uid) as lock_fd:
-        first_backup, first_label, first_stop = fresh_backup_identity(
-            protected_status(backup_path, uid=uid), time.time()
-        )
+        backup_evidence = protected_status(backup_path, uid=uid)
+        first_backup, first_label, first_stop = fresh_backup_identity(backup_evidence, time.time())
         receipt: dict[str, object] = {
             "schema_version": 1,
             "service": "postgresql",
@@ -514,7 +553,16 @@ def attest_restore(
             hashlib.sha256(drill_path.read_bytes()).hexdigest() != drill_sha256
         ):
             raise RoleError("PostgreSQL restore drill digest does not match staged source.")
-        run_restore_drill(drill_path, first_label, lock_fd)
+        archive_bytes = archive_restore_size(backup_evidence)
+        if compressed_scratch:
+            run_restore_drill(
+                drill_path, first_label, lock_fd,
+                archive_bytes=archive_bytes, compressed_scratch=True,
+            )
+        elif archive_bytes is None:
+            run_restore_drill(drill_path, first_label, lock_fd)
+        else:
+            run_restore_drill(drill_path, first_label, lock_fd, archive_bytes=archive_bytes)
         last_identity = fresh_backup_identity(protected_status(backup_path, uid=uid), time.time())
         if last_identity != (first_backup, first_label, first_stop):
             raise RoleError("PostgreSQL backup changed during the restore drill.")
@@ -772,6 +820,10 @@ AUDIT_SQL = f"""SELECT json_build_object(
     'schemaCreate', has_schema_privilege(r.rolname, 'public', 'CREATE'),
     'scramPassword', (SELECT a.rolpassword LIKE 'SCRAM-SHA-256$%'
         FROM pg_authid AS a WHERE a.oid = r.oid),
+    'archiveProjectionPresent', EXISTS (
+        SELECT 1 FROM pg_class WHERE oid = to_regclass('{ARCHIVE_POSTING_VIEW}')
+          AND relkind = 'v'
+    ),
     'taxonomyCount', num_nonnulls(
         to_regclass('public.location_name'), to_regclass('public.location'),
         to_regclass('public.occupation_name'), to_regclass('public.seniority_name')
@@ -933,7 +985,17 @@ def validate_audit(value: object, boundary: object, *, login: bool = True) -> di
         raise RoleError("Taxonomy display schema is partial.")
     if any(value.get(key) != item for key, item in expected.items()):
         raise RoleError("Feed role has unexpected attributes or privileges.")
-    if set(value.get("readableColumns") or []) != expected_column_names:
+    archive_present = value.get("archiveProjectionPresent", False)
+    if type(archive_present) is not bool:
+        raise RoleError("Feed role archive projection is unknown.")
+    readable_columns = set(value.get("readableColumns") or [])
+    archive_columns = {f"{ARCHIVE_POSTING_VIEW}.{column}" for column in ARCHIVE_POSTING_COLUMNS}
+    archive_granted = bool(readable_columns & archive_columns)
+    if archive_granted:
+        if not archive_present:
+            raise RoleError("Feed role archive projection is invalid.")
+        expected_column_names |= archive_columns
+    if readable_columns != expected_column_names:
         raise RoleError("Feed role has unexpected readable columns.")
     callable_routines = value.get("callableRoutines")
     if not isinstance(callable_routines, list):
@@ -1015,6 +1077,8 @@ def validate_audit(value: object, boundary: object, *, login: bool = True) -> di
         "taxonomyTables": value["taxonomyCount"],
         "readableColumns": sorted(expected_column_names),
         "uploadedDescriptionView": VIEW,
+        "archiveProjectionPresent": archive_present,
+        "archiveProjectionGranted": archive_granted,
         "callableRoutineCount": len(callable_routines),
     }
 
@@ -1048,6 +1112,19 @@ COMMIT;
 """
 
 
+def install_archive_projection(
+    audited: tuple[dict[str, object], str, str], *, login: bool
+) -> tuple[dict[str, object], str, str]:
+    result = audited[0]
+    if not result["archiveProjectionPresent"] or result["archiveProjectionGranted"]:
+        return audited
+    psql(ARCHIVE_POSTING_GRANT_SQL)
+    refreshed = audit(login=login)
+    if not refreshed[0]["archiveProjectionGranted"]:
+        raise RoleError("Feed role archive projection grant did not take effect.")
+    return refreshed
+
+
 def install(password_file: Path) -> dict[str, object]:
     password = read_password(password_file)
     state = psql(f"SELECT rolcanlogin FROM pg_roles WHERE rolname = '{ROLE}';")
@@ -1055,23 +1132,24 @@ def install(password_file: Path) -> dict[str, object]:
         raise RoleError("Feed role state is invalid.")
     if state == "t":
         try:
-            result = audit()[0]
+            audited = audit()
             verifier = psql(f"SELECT rolpassword FROM pg_authid WHERE rolname = '{ROLE}';")
             if not password_matches_scram(password, verifier):
                 raise RoleError("Protected feed credential does not match the login.")
-            return result
+            return install_archive_projection(audited, login=True)[0]
         except RoleError:
             psql(f"ALTER ROLE {ROLE} NOLOGIN;")
             raise
     if state == "":
         assert_backup_restore_fresh()
         psql(install_sql(password))
-    _result, role_raw, boundary_raw = audit(login=False)
+    audited = audit(login=False)
     verifier = psql(f"SELECT rolpassword FROM pg_authid WHERE rolname = '{ROLE}';")
     if not password_matches_scram(password, verifier):
         raise RoleError("Protected feed credential does not match the staged login.")
     try:
         assert_backup_restore_fresh()
+        _result, role_raw, boundary_raw = install_archive_projection(audited, login=False)
         psql(activate_sql(role_raw, boundary_raw))
         return audit()[0]
     except RoleError:
@@ -1089,7 +1167,10 @@ def main() -> int:
     parser.add_argument("--restore-drill-sha256")
     parser.add_argument("--drill-path", type=Path)
     parser.add_argument("--drill-sha256")
+    parser.add_argument("--compressed-scratch", action="store_true")
     args = parser.parse_args()
+    if args.compressed_scratch and args.action != "attest-restore":
+        parser.error("--compressed-scratch is only valid with attest-restore")
     if os.geteuid() != 0:
         raise RoleError("This command requires the protected root operator.")
     if args.action == "verify-stage":
@@ -1118,7 +1199,11 @@ def main() -> int:
     if args.action == "attest-restore":
         if args.password_file is not None or args.drill_path is None or args.drill_sha256 is None:
             raise RoleError("Restore attestation needs only the staged drill and its digest.")
-        result = attest_restore(drill_path=args.drill_path, drill_sha256=args.drill_sha256)
+        result = attest_restore(
+            drill_path=args.drill_path,
+            drill_sha256=args.drill_sha256,
+            compressed_scratch=args.compressed_scratch,
+        )
         print(json.dumps(result, separators=(",", ":"), sort_keys=True))
         return 0
     if args.drill_path is not None or args.drill_sha256 is not None:

@@ -13,6 +13,7 @@ __all__ = [
     "_FETCH_BOARD_SCRAPERS",
     "_FETCH_DUE_JOB_POSTINGS",
     "_FETCH_POSTING_FOR_ENRICH",
+    "_HYDRATE_POSTING_ARCHIVE_PAYLOAD",
     "_RECORD_SCRAPE_FAILURE",
     "_RECORD_SCRAPE_SUCCESS",
     "_RECORD_SCRAPE_TRANSIENT",
@@ -336,9 +337,11 @@ WHERE jp.id = ANY($1::uuid[])
 
 _FETCH_POSTING_FOR_ENRICH = """
 SELECT titles, locales, location_ids, location_types, employment_type
-FROM job_posting
+FROM public.job_posting_with_inactive_payload
 WHERE id = $1
 """
+
+_HYDRATE_POSTING_ARCHIVE_PAYLOAD = "SELECT public.jobseek_hydrate_posting_archive_payload($1::uuid)"
 
 _FETCH_BOARD_SCRAPERS = """
 SELECT id::text AS id, metadata, crawler_type
