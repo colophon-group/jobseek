@@ -68,11 +68,11 @@ const TWO_YEARS_AGO = NOW_UNIX - 730 * 24 * 60 * 60;
 
 // 5 companies
 const COMPANIES = [
-  { id: "c1", name: "Acme Corp", slug: "acme-corp", icon: "acme.png", active_posting_count: 6, year_posting_count: 8 },
-  { id: "c2", name: "Beta Labs", slug: "beta-labs", icon: "beta.png", active_posting_count: 5, year_posting_count: 7 },
-  { id: "c3", name: "Gamma Tech", slug: "gamma-tech", icon: null, active_posting_count: 4, year_posting_count: 5 },
-  { id: "c4", name: "Delta Systems", slug: "delta-systems", icon: "delta.png", active_posting_count: 3, year_posting_count: 4 },
-  { id: "c5", name: "Epsilon AI", slug: "epsilon-ai", icon: null, active_posting_count: 2, year_posting_count: 3 },
+  { id: "c1", name: "Acme Corp", slug: "acme-corp", icon: "acme.png", active_posting_count: 6 },
+  { id: "c2", name: "Beta Labs", slug: "beta-labs", icon: "beta.png", active_posting_count: 5 },
+  { id: "c3", name: "Gamma Tech", slug: "gamma-tech", icon: null, active_posting_count: 4 },
+  { id: "c4", name: "Delta Systems", slug: "delta-systems", icon: "delta.png", active_posting_count: 3 },
+  { id: "c5", name: "Epsilon AI", slug: "epsilon-ai", icon: null, active_posting_count: 2 },
 ];
 
 // Location IDs used across postings
@@ -374,7 +374,6 @@ const COMPANY_SCHEMA: CollectionCreateSchema = {
     { name: "slug", type: "string", index: false },
     { name: "icon", type: "string", index: false, optional: true },
     { name: "active_posting_count", type: "int32" },
-    { name: "year_posting_count", type: "int32" },
   ],
   default_sorting_field: "active_posting_count",
 };
@@ -666,30 +665,6 @@ describe("scoped search key expiry", () => {
 // =====================================================================
 // SearchProvider.search()
 // =====================================================================
-
-describe("optional yearly-count enrichment", () => {
-  it.each(["keyword", "filtered ranking"] as const)(
-    "preserves actual Typesense %s results without yearly enrichment",
-    async (path) => {
-      if (skipIfUnavailable()) return;
-      const params = { ...DEFAULT_FILTERS, locationIds: [LOC_NYC], offset: 0, limit: 2 };
-      const run = (includeYearCounts?: boolean) => path === "keyword"
-        ? provider.search({ ...params, keywords: ["Engineer"], includeYearCounts })
-        : provider.listTopCompanies({ ...params, includeYearCounts });
-      const full = await run();
-      const without = await run(false);
-      expect(full.companies.length).toBeGreaterThan(0);
-      expect(full.companies.some((c) => c.yearMatches > 0)).toBe(true);
-      expect(without.companies.every((c) => c.yearMatches === 0)).toBe(true);
-      const visible = (result: typeof full) => ({
-        ...result,
-        companies: result.companies.map(({ yearMatches: _, ...company }) => company),
-      });
-      expect(visible(without)).toEqual(visible(full));
-      expect(without.degraded).not.toBe(true);
-    },
-  );
-});
 
 describe("search()", () => {
   it("paginates the exact 27.1 grouped order with lookahead and explicit exhaustion", async () => {
@@ -1091,7 +1066,7 @@ describe("loadPostings()", () => {
 // =====================================================================
 
 describe("loadPostingsWithCounts()", () => {
-  it("returns activeCount and yearCount", async () => {
+  it("returns active postings and their total", async () => {
     if (skipIfUnavailable()) return;
 
     const result = await provider.loadPostingsWithCounts({
@@ -1104,9 +1079,6 @@ describe("loadPostingsWithCounts()", () => {
 
     expect(result.postings.length).toBeGreaterThan(0);
     expect(result.activeCount).toBeGreaterThan(0);
-    // yearCount >= activeCount because all active postings are within the year
-    // (our seed data has active postings within 25 days of NOW)
-    expect(result.yearCount).toBeGreaterThanOrEqual(result.activeCount);
   });
 
   it("activeCount matches expected active postings for company", async () => {
@@ -1478,7 +1450,6 @@ describe("graceful degradation", () => {
 
       expect(result.postings).toHaveLength(0);
       expect(result.activeCount).toBe(0);
-      expect(result.yearCount).toBe(0);
     } finally {
       g.__typesenseSearchClient = savedClient;
     }

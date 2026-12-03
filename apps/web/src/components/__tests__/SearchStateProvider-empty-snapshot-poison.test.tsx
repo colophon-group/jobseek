@@ -76,7 +76,7 @@ function makeCompany(id: string, name: string): SearchResultCompany {
   return {
     company: { id, name, slug: name.toLowerCase(), icon: null },
     activeMatches: 1,
-    yearMatches: 1,
+
     postings: [],
   };
 }

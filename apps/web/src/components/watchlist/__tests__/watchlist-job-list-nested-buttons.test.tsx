@@ -154,7 +154,6 @@ function renderList(postings: WatchlistPostingEntry[], total = postings.length) 
       filters={{ companyIds: ["c-1"] }}
       initialPostings={postings}
       initialTotal={total}
-      yearTotal={postings.length}
       jobLanguages={["en"]}
       locale="en"
     />,

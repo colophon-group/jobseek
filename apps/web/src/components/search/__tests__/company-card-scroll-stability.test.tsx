@@ -85,7 +85,7 @@ function makeResult(): SearchResultCompany {
   return {
     company: { id: "c1", name: "ACME", slug: "acme", icon: null },
     activeMatches: 2,
-    yearMatches: 2,
+
     postings: [
       {
         id: "p1",

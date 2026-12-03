@@ -3,7 +3,7 @@ import { performance } from "node:perf_hooks";
 
 export type SearchStage =
   | "rate_limit" | "parse_filters" | "resolve_filters" | "interpret_terms"
-  | "session" | "provider" | "main_search" | "year_counts" | "company_metadata"
+  | "session" | "provider" | "main_search" | "company_metadata"
   | "active_counts" | "posting_hydration"
   | "location_lookup" | "occupation_lookup" | "seniority_lookup" | "technology_lookup";
 
