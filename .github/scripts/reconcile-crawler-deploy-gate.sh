@@ -6,22 +6,71 @@ set -euo pipefail
 : "${REPO:?REPO is required}"
 : "${TARGET_URL:?TARGET_URL is required}"
 
-prs_json="$(
-  gh pr list --repo "$REPO" --state open --limit 1000 \
-    --json number,isDraft,headRefOid,statusCheckRollup
+read_gh() {
+  local delay output
+  for delay in 1 2; do
+    if output="$(gh "$@")"; then
+      printf '%s\n' "$output"
+      return 0
+    fi
+    sleep "$delay"
+  done
+  gh "$@"
+}
+
+# Query the legacy Gate context directly. Expanding every PR's full check
+# rollup makes the repository-wide sweep vulnerable to GitHub timeouts.
+query="$(cat <<'GRAPHQL'
+query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: OPEN, first: 25, after: $endCursor,
+                 orderBy: {field: CREATED_AT, direction: ASC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number
+        isDraft
+        headRefOid
+        headRepository { nameWithOwner }
+        headRef {
+          target {
+            ... on Commit {
+              oid
+              status { context(name: "Crawler Deploy Gate") { state } }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+GRAPHQL
+)"
+prs_pages="$(
+  read_gh api graphql --paginate --slurp \
+    -f owner="${REPO%/*}" -f name="${REPO#*/}" -f query="$query"
 )" || {
   echo "ERROR: could not list open pull requests" >&2
   exit 1
 }
-jq -e '
-  type == "array" and
-  all(.[];
-    (.number | type == "number") and
-    (.isDraft | type == "boolean") and
-    (.headRefOid | type == "string") and
-    (.statusCheckRollup | type == "array"))
-' <<<"$prs_json" >/dev/null || {
-  echo "ERROR: open pull-request query returned malformed JSON" >&2
+prs_json="$(jq -ce '
+  if type == "array" and length > 0 and
+     all(.[]; ((.errors // []) | length == 0)) and
+     all(.[].data.repository.pullRequests;
+         (.nodes | type == "array") and
+         (.pageInfo.hasNextPage | type == "boolean")) and
+     all(.[0:-1][].data.repository.pullRequests.pageInfo; .hasNextPage) and
+     .[-1].data.repository.pullRequests.pageInfo.hasNextPage == false
+  then [.[].data.repository.pullRequests.nodes[]]
+  else error("incomplete open pull-request pages")
+  end |
+  if all(.[]; (.number | type == "number") and
+              (.isDraft | type == "boolean") and
+              (.headRefOid | test("^[0-9a-f]{40}$")))
+  then .
+  else error("invalid open pull-request snapshot")
+  end
+' <<<"$prs_pages")" || {
+  echo "ERROR: open pull-request query returned malformed or incomplete JSON" >&2
   exit 1
 }
 prs="$(jq -r '.[].number' <<<"$prs_json")"
@@ -35,7 +84,7 @@ prs="$(jq -r '.[].number' <<<"$prs_json")"
 # a hold opened during this sweep cannot be ignored by that write.
 read_holds() {
   local holds
-  holds="$(gh issue list --repo "$REPO" --state open \
+  holds="$(read_gh issue list --repo "$REPO" --state open \
     --label 'deployment-hold:crawler' --limit 100 --json number)" || return 1
   jq -e 'type == "array"' <<<"$holds" >/dev/null || return 1
   printf '%s' "$holds"
@@ -59,14 +108,14 @@ while IFS= read -r pr; do
 
   # The bulk listing is sufficient to avoid a per-PR refresh when no write is
   # needed: without a hold, an already-successful Gate on the listed current
-  # head is the desired state for a ready PR. Any missing, unknown or held
-  # context still takes the exact-head refresh and status-write path below.
-  if [[ "$hold_count" == 0 ]] && jq -e --argjson pr "$pr" '
+  # head in this repository is the desired state for a ready PR. Other
+  # contexts still take the exact-head refresh and status-write path below.
+  if [[ "$hold_count" == 0 ]] && jq -e --argjson pr "$pr" --arg repo "$REPO" '
     .[] | select(.number == $pr) |
     .isDraft == false and
-    ([.statusCheckRollup[]
-      | select(.__typename == "StatusContext" and .context == "Crawler Deploy Gate")
-      | .state] | last // "" | ascii_downcase) == "success"
+    .headRepository.nameWithOwner == $repo and
+    .headRefOid == .headRef.target.oid and
+    .headRef.target.status.context.state == "SUCCESS"
   ' <<<"$prs_json" >/dev/null; then
     echo "PR #$pr crawler deployment gate unchanged"
     continue
@@ -75,7 +124,7 @@ while IFS= read -r pr; do
   # Re-read state and identity immediately before evaluation. The queue listing
   # can be stale by the time a serialized run reaches a later PR.
   pr_json="$(
-    gh pr view "$pr" --repo "$REPO" --json state,isDraft,headRefOid,statusCheckRollup
+    read_gh pr view "$pr" --repo "$REPO" --json state,isDraft,headRefOid
   )" || {
     echo "ERROR: could not refresh PR #$pr before reconciliation" >&2
     exit 1
@@ -84,8 +133,7 @@ while IFS= read -r pr; do
     type == "object" and
     (.state | type == "string") and
     (.isDraft | type == "boolean") and
-    (.headRefOid | type == "string") and
-    (.statusCheckRollup | type == "array")
+    (.headRefOid | type == "string")
   ' <<<"$pr_json" >/dev/null || {
     echo "ERROR: PR #$pr refresh returned malformed JSON" >&2
     exit 1
@@ -104,11 +152,19 @@ while IFS= read -r pr; do
     exit 1
   }
 
+  status_json="$(read_gh api "repos/$REPO/commits/$head_sha/status")" || {
+    echo "ERROR: could not read current gate status for PR #$pr" >&2
+    exit 1
+  }
+  jq -e '
+    type == "object" and (.statuses | type == "array")
+  ' <<<"$status_json" >/dev/null || {
+    echo "ERROR: malformed current gate status for PR #$pr" >&2
+    exit 1
+  }
   current_gate_state="$(jq -r '
-    [.statusCheckRollup[]
-      | select(.__typename == "StatusContext" and .context == "Crawler Deploy Gate")
-      | .state] | last // "" | ascii_downcase
-  ' <<<"$pr_json")"
+    [.statuses[] | select(.context == "Crawler Deploy Gate") | .state] | first // ""
+  ' <<<"$status_json")"
 
   state=failure
   description="Draft PR; no merge authority is granted"
@@ -138,23 +194,13 @@ while IFS= read -r pr; do
 
   # This workflow rechecks every open PR on every event. GitHub caps the
   # number of statuses per SHA/context, so a long-lived PR can exhaust its
-  # allowance even when its gate decision never changed. The combined-status
-  # endpoint returns the latest status for each context.
+  # allowance even when its gate decision never changed. The combined status
+  # from the exact refreshed head already contains the latest for each context.
   if [[ "$state" == success && "$current_gate_state" == success ]]; then
     echo "PR #$pr crawler deployment gate unchanged"
     continue
   fi
 
-  status_json="$(gh api "repos/$REPO/commits/$head_sha/status")" || {
-    echo "ERROR: could not read current gate status for PR #$pr" >&2
-    exit 1
-  }
-  jq -e '
-    type == "object" and (.statuses | type == "array")
-  ' <<<"$status_json" >/dev/null || {
-    echo "ERROR: malformed current gate status for PR #$pr" >&2
-    exit 1
-  }
   if jq -e --arg state "$state" --arg description "$description" '
     any(.statuses[];
       .context == "Crawler Deploy Gate" and
@@ -169,7 +215,7 @@ while IFS= read -r pr; do
   # inspected holds and statuses. A later PR or trusted dispatch run will
   # evaluate the new snapshot. Recheck holds again immediately before a new
   # success; a hold may have opened while the status API was being read.
-  final_pr_json="$(gh pr view "$pr" --repo "$REPO" \
+  final_pr_json="$(read_gh pr view "$pr" --repo "$REPO" \
     --json state,isDraft,headRefOid)" || {
     echo "ERROR: could not refresh PR #$pr before status write" >&2
     exit 1
