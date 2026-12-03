@@ -127,7 +127,7 @@ func richProfileMetadata(config map[string]string) (map[string]json.RawMessage, 
 			allowed["ctmid"] = true
 		}
 	case "linkedin":
-		for _, key := range []string{"company_id", "company_ids", "company_slug", "keywords", "canonical_numeric_job_urls", "source_ownership_excluded_country_codes", "delist_threshold", "drop_threshold", "blast_radius_floor"} {
+		for _, key := range []string{"company_id", "company_ids", "company_slug", "keywords", "canonical_numeric_job_urls", "source_ownership_excluded_country_codes", "job_filter", "delist_threshold", "drop_threshold", "blast_radius_floor"} {
 			allowed[key] = true
 		}
 	case "taleo":
