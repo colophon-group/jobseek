@@ -220,9 +220,7 @@ func countDocs(targets map[string]string, active map[string]int, company bool) [
 		value := targets[id]
 		count := active[value]
 		doc := map[string]any{"id": id, "active_posting_count": count}
-		if company {
-			doc["year_posting_count"] = 0 // Required by the deployed company schema.
-		} else {
+		if !company {
 			doc["has_active_postings"] = count > 0
 		}
 		docs = append(docs, doc)
