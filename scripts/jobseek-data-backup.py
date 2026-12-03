@@ -2214,17 +2214,18 @@ def typesense_backup() -> dict[str, Any]:
                 try:
                     _snapshot_request(url, api_key, container_path)
                 except _TypesenseSnapshotHTTP500 as exc:
-                    _remove_typesense_packet(
-                        host_attempt_path,
-                        "failed Typesense snapshot attempt",
-                        owned_by=attempts_stat,
-                    )
                     if snapshot_http_500_retries:
                         raise BackupError(
                             "Typesense snapshot API returned HTTP 500 after its one retry"
                         ) from exc
                     snapshot_http_500_retries += 1
+                    # Raft may still be finishing the failed request's callback.
                     time.sleep(_TYPESENSE_ALIAS_STABILITY_RETRY_SECONDS)
+                    _remove_typesense_packet(
+                        host_attempt_path,
+                        "failed Typesense snapshot attempt",
+                        owned_by=attempts_stat,
+                    )
                     headroom = _validate_typesense_snapshot_staging(
                         container, host_root, container_mount_root
                     )
@@ -2355,8 +2356,8 @@ def typesense_backup() -> dict[str, Any]:
             **inventory_after,
         }
     finally:
-        # Attempts are removed synchronously before a retry. Preserve a packet
-        # after any other API failure because a lost response can hide a copy.
+        # Attempts are removed synchronously before a retry. Preserve any
+        # packet from a terminal API failure for inspection.
         remove_run_path = success
         if not success and not materialized:
             try:

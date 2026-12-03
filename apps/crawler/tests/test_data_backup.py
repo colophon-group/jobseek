@@ -1549,11 +1549,15 @@ def typesense_snapshot_http(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("RESTIC_SFTP_COMMAND", "ssh -i /root-only/key -p 23")
     monkeypatch.setenv("TYPESENSE_SNAPSHOT_HOST_ROOT", str(tmp_path))
     allow_test_typesense_headroom(monkeypatch)
-    monkeypatch.setattr(backup.time, "sleep", lambda *_: None)
     calls: list[str] = []
     paths: list[Path] = []
     outcomes: list[str] = []
     validate_staging = backup._validate_typesense_snapshot_staging
+
+    def settle(seconds: float) -> None:
+        assert seconds == backup._TYPESENSE_ALIAS_STABILITY_RETRY_SECONDS
+        assert paths[-1].exists()
+        calls.append("settle")
 
     def validate(*args):
         calls.append("headroom")
@@ -1604,6 +1608,7 @@ def typesense_snapshot_http(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         return completed()
 
     monkeypatch.setattr(backup, "_validate_typesense_snapshot_staging", validate)
+    monkeypatch.setattr(backup.time, "sleep", settle)
     monkeypatch.setattr(backup, "_typesense_inventory", inventory)
     monkeypatch.setattr(backup.urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(backup, "run_checked", fake_run)
@@ -1625,6 +1630,7 @@ def test_typesense_backup_retries_explicit_http_500_with_a_fresh_checked_path(
         "headroom",
         "inventory",
         "snapshot",
+        "settle",
         "headroom",
         "inventory",
         "snapshot",
@@ -1653,8 +1659,14 @@ def test_typesense_backup_records_failure_after_exhausting_http_500_retry(
         backup.execute_with_status("typesense", backup.typesense_backup, status_dir=tmp_path)
 
     assert len(paths) == 2
+    assert calls.count("settle") == 1
     assert "backup" not in calls
-    assert backup._typesense_local_snapshot_packets(tmp_path / "staging") == []
+    assert not paths[0].exists()
+    assert (paths[1] / "state.bin").is_file()
+    assert backup._typesense_local_snapshot_packets(tmp_path / "staging") == [paths[1]]
+    with pytest.raises(backup.BackupError, match="preserved snapshot packet exists"):
+        backup.typesense_backup()
+    assert len(paths) == 2
     receipt = json.loads((tmp_path / "typesense.json").read_text(encoding="utf-8"))
     assert receipt["success"] is False
     assert receipt["last_success_details"] == previous["last_success_details"]
@@ -1681,7 +1693,7 @@ def test_typesense_backup_cancels_http_500_retry_if_revalidation_fails(
     with pytest.raises(backup.BackupError, match="staging lacks headroom"):
         backup.typesense_backup()
 
-    assert calls == ["headroom", "inventory", "snapshot"]
+    assert calls == ["headroom", "inventory", "snapshot", "settle"]
     assert backup._typesense_local_snapshot_packets(tmp_path / "staging") == []
 
 
@@ -1705,7 +1717,10 @@ def test_typesense_backup_preserves_attempt_and_does_not_retry(
     with pytest.raises(backup.BackupError, match=error):
         backup.typesense_backup()
 
-    assert calls == ["headroom", "inventory", "snapshot"]
+    expected = ["headroom", "inventory", "snapshot"]
+    if outcome == "unsafe-500":
+        expected.append("settle")
+    assert calls == expected
     assert len(paths) == 1
     if outcome == "unsafe-500":
         assert paths[0].is_symlink()
