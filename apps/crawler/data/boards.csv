@@ -9,7 +9,7 @@ company_slug,board_slug,board_url,monitor_type,monitor_config,scraper_type,scrap
 12twenty,12twenty-greenhouse,https://job-boards.greenhouse.io/12twenty,greenhouse,"{""token"": ""12twenty""}",skip,
 15five,15five-lever,https://jobs.lever.co/15five,lever,"{""token"": ""15five""}",skip,
 1global,1global-careers,https://www.1global.com/vacancies,workable,"{""token"": ""1global""}",workable,
-1komma5,1komma5-join,https://join.com/companies/1komma5grad,join,"{""slug"": ""1komma5grad""}",nextdata,"{""path"": ""props.pageProps.initialState.job"", ""fields"": {""title"": ""title"", ""description"": ""description"", ""locations"": ""city.cityName"", ""employment_type"": ""employmentType.googleType"", ""job_location_type"": ""workplaceType"", ""date_posted"": ""createdAt""}}"
+1komma5,1komma5-join,https://1komma5grad.jobs.personio.de/,personio,"{""slug"": ""1komma5grad"", ""language"": ""en"", ""backfill_languages"": [""de""]}",skip,
 1mind,1mind-ashby,https://jobs.ashbyhq.com/1mind,ashby,"{""token"": ""1mind""}",skip,
 1password,1password-ashby,https://jobs.ashbyhq.com/1password,ashby,"{""token"": ""1password""}",skip,
 1x,1x-recruitee,https://1x.recruitee.com,recruitee,"{""token"": ""1x""}",skip,
