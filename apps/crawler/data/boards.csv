@@ -4218,6 +4218,7 @@ kelluu,kelluu-careers,https://jobs.ashbyhq.com/kelluu,ashby,"{""token"": ""kellu
 kemaro,kemaro-careers,https://jobs.dualoo.com/portal/1e9qvgvs,dom,"{""render"": true}",json-ld,"{""render"": true}"
 kenco,kenco-careers,https://kencogroup.wd12.myworkdayjobs.com/kenco,workday,,workday,
 kentik,kentik-greenhouse,https://job-boards.greenhouse.io/kentik,greenhouse,"{""token"": ""kentik""}",skip,
+kepler-cheuvreux,kepler-cheuvreux-careers,https://keplercheuvreux.teamtailor.com/jobs,rss,"{""preset"": ""teamtailor"", ""feed_url"": ""https://keplercheuvreux.teamtailor.com/jobs.rss""}",json-ld,"{""enrich"": [""employment_type"", ""locations""]}"
 kepler-communications,kepler-communications-lever,https://jobs.lever.co/kepler,lever,"{""token"": ""kepler""}",skip,
 kepler-group,kepler-group-greenhouse,https://job-boards.greenhouse.io/keplergroup,greenhouse,"{""token"": ""keplergroup""}",skip,
 kering,kering-careers,https://careers.kering.com,eightfold,"{""url_filter"": ""/careers/job/"", ""proxy"": true}",eightfold,"{""enrich"": [""description""], ""proxy"": true}"
