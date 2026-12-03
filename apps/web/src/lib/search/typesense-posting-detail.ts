@@ -166,8 +166,8 @@ function mapSnapshot(doc: JobPostingDocument): IndexedPostingSnapshot {
   }
   const title = normalizePostingTitle(requiredString(doc.title, "title"));
   if (!title) throw new Error("Typesense posting snapshot has an empty title");
-  if (typeof doc.is_active !== "boolean") {
-    throw new Error("Typesense posting snapshot has invalid is_active");
+  if (doc.is_active !== true) {
+    throw new Error("Typesense posting snapshot requires is_active=true");
   }
   if (
     typeof doc.first_seen_at !== "number" ||
@@ -208,9 +208,8 @@ function supportedLocale(locale: string): "en" | "de" | "fr" | "it" {
 
 /**
  * Retrieve and validate the immutable fields copied onto a saved-job row.
- * New saves fail closed when Typesense is unavailable or incomplete; otherwise
- * the database would retain an application row that cannot survive mirror
- * removal. Unsaving an existing row does not call this function.
+ * New saves require an active posting with a complete snapshot. Unsaving an
+ * existing row does not call this function.
  */
 export async function fetchIndexedPostingSnapshot(
   postingId: string,
@@ -277,7 +276,7 @@ export async function fetchIndexedPostingStates(
   }
 }
 
-/** Retrieve a complete posting-detail projection without Supabase joins. */
+/** Retrieve a complete detail projection for an active posting. */
 export async function fetchIndexedPostingDetail(
   postingId: string,
   requestedLocale: string,
@@ -289,6 +288,8 @@ export async function fetchIndexedPostingDetail(
       postingId,
       `postingDetail[${postingId}]`,
     );
+    if (doc.is_active === false) return null;
+    const snapshot = mapSnapshot(doc);
     const locale = supportedLocale(requestedLocale);
     const leafLocationIds = (doc.location_ids ?? []).slice(
       0,
@@ -337,7 +338,6 @@ export async function fetchIndexedPostingDetail(
       seniorityPromise,
       technologySlugsPromise,
     ]);
-    const snapshot = mapSnapshot(doc);
 
     const locations = leafLocationIds.map((id, index) => {
       const location = locationDocs[index];

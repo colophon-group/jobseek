@@ -5,9 +5,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import "@/test-utils/lingui-mock";
 import type { PostingDetail } from "@/lib/actions/search";
+import type { MyJobDetail } from "@/lib/actions/my-jobs-types";
 
 const mocks = vi.hoisted(() => ({
   usePostingDetail: vi.fn(),
+  getMyJobDetail: vi.fn(),
   addLocation: vi.fn(),
   addTechnology: vi.fn(),
   addEmploymentType: vi.fn(),
@@ -34,7 +36,7 @@ vi.mock("@/components/providers/SavedJobsProvider", () => ({
   useSavedJobs: () => ({ getStatus: () => null, getSavedJobId: () => null }),
 }));
 vi.mock("../save-button", () => ({ SaveButton: () => null }));
-vi.mock("@/lib/actions/my-jobs", () => ({}));
+vi.mock("@/lib/actions/my-jobs", () => ({ getMyJobDetail: mocks.getMyJobDetail }));
 
 import { JobDetailPanel } from "../job-detail-dialog";
 import { MobileJobDetailDialog } from "../mobile-job-detail-dialog";
@@ -147,5 +149,55 @@ describe("responsive job details", () => {
     screen.getByRole("button", { name: "contract" }).focus();
     await user.keyboard(" ");
     expect(mocks.addEmploymentType).toHaveBeenCalledWith("contract");
+  });
+
+  it("returns the existing unavailable detail when a public posting is archived", () => {
+    mocks.usePostingDetail.mockReturnValue({
+      detail: null, loading: false, error: "not_found", descriptionLoaded: false,
+    });
+
+    render(<JobDetailPanel postingId={posting.id} onClose={() => {}} />);
+
+    expect(screen.getByRole("alert").textContent).toContain("Posting not found.");
+    expect(mocks.getMyJobDetail).not.toHaveBeenCalled();
+  });
+
+  it.each(["desktop", "mobile"])("keeps archived saved details available on %s", async (viewport) => {
+    mocks.isMobile = viewport === "mobile";
+    mocks.usePostingDetail.mockReturnValue({
+      detail: null, loading: false, error: "not_found", descriptionLoaded: false,
+    });
+    const savedJob: MyJobDetail = {
+      id: "saved-1",
+      savedAt: posting.firstSeenAt,
+      status: "interviewing",
+      statusChangedAt: posting.firstSeenAt,
+      appliedAt: posting.firstSeenAt,
+      offeredAt: null,
+      rejectedAt: null,
+      interviewCount: 1,
+      posting: { ...posting, title: "Archived saved posting", isActive: false },
+      company: posting.company,
+      salaryOverride: { min: null, max: null, currency: null, period: null },
+      interviews: [
+        {
+          id: "interview-1", round: 1, type: "technical",
+          scheduledAt: null, createdAt: posting.firstSeenAt,
+        },
+      ],
+    };
+    mocks.getMyJobDetail.mockResolvedValue(savedJob);
+
+    render(mocks.isMobile ? (
+      <MobileJobDetailDialog postingId={posting.id} savedJobId={savedJob.id} onClose={() => {}} />
+    ) : (
+      <JobDetailPanel postingId={posting.id} savedJobId={savedJob.id} onClose={() => {}} />
+    ));
+
+    expect(await screen.findByRole("heading", { name: "Archived saved posting" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Interviews" })).toBeTruthy();
+    expect(screen.getByText("Application tracker")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "View posting" }).getAttribute("href")).toContain(posting.sourceUrl);
+    expect(mocks.getMyJobDetail).toHaveBeenCalledExactlyOnceWith(savedJob.id);
   });
 });

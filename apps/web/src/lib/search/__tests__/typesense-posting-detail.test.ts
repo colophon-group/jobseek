@@ -37,7 +37,7 @@ const posting = {
   company_slug: "embedded-company",
   company_icon: "embedded-icon.svg",
   title: "  Senior Engineer  ",
-  is_active: false,
+  is_active: true,
   location_ids: [10, 20, 30],
   location_names: ["Zurich"],
   location_types: ["onsite"],
@@ -130,7 +130,7 @@ describe("Typesense posting projection", () => {
       id: "posting-1",
       title: "  Senior Engineer  ",
       sourceUrl: "https://example.com/jobs/1",
-      isActive: false,
+      isActive: true,
       salaryMin: 120_000,
       salaryMax: 150_000,
       salaryCurrency: "CHF",
@@ -213,12 +213,27 @@ describe("Typesense posting projection", () => {
     );
   });
 
+  it.each([false, undefined, "true"])(
+    "declines new saves and detail hydration for is_active=%s",
+    async (isActive) => {
+      mocks.documents.set("job_posting/posting-1", { ...posting, is_active: isActive });
+
+      await expect(fetchIndexedPostingSnapshot("posting-1")).rejects.toThrow("is_active");
+
+      mocks.getSearchClient.mockClear();
+      await expect(
+        fetchIndexedPostingDetail("posting-1", "de", { includeTechnologySlugs: true }),
+      ).resolves.toBeNull();
+      expect(mocks.getSearchClient).toHaveBeenCalledOnce();
+      expect(mocks.fetchTechnologyFilterSlugs).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     ["source_url", { source_url: "" }],
     ["company_name", { company_name: "" }],
     ["company_slug", { company_slug: "" }],
     ["first_seen_at", { first_seen_at: 0 }],
-    ["is_active", { is_active: "yes" }],
     ["salary_currency", { salary_currency: 12 }],
     ["company_icon", { company_icon: "" }],
   ])("rejects an invalid required %s snapshot field", async (field, change) => {
@@ -251,8 +266,8 @@ describe("Typesense posting projection", () => {
 
   it("resolves current saved-job state in one bounded search", async () => {
     mocks.searchHits = [
-      posting,
-      { ...posting, id: "posting-2", is_active: true },
+      { ...posting, is_active: false },
+      { ...posting, id: "posting-2" },
     ];
     const states = await fetchIndexedPostingStates([
       "posting-1",
