@@ -100,17 +100,13 @@ async def seed():
     for r in rows:
         tech_counts[r["tid"]] = r["cnt"]
 
-    company_counts: dict[str, dict] = {}
+    company_counts: dict[str, int] = {}
     rows = await conn.fetch(
-        "SELECT company_id, count(*)::int AS active, "
-        "count(*) FILTER (WHERE first_seen_at > now() - interval '1 year')::int AS year_cnt "
+        "SELECT company_id, count(*)::int AS active "
         "FROM job_posting WHERE is_active = true GROUP BY 1"
     )
     for r in rows:
-        company_counts[str(r["company_id"])] = {
-            "active": r["active"],
-            "year": r["year_cnt"],
-        }
+        company_counts[str(r["company_id"])] = r["active"]
 
     # --- Locations ---
     print("Seeding locations...")
@@ -327,13 +323,12 @@ async def seed():
     docs = []
     for cid, csv_slug in cid_to_slug.items():
         csv_row = csv_companies.get(csv_slug, {})
-        counts = company_counts.get(cid, {"active": 0, "year": 0})
         doc: dict = {
             "id": cid,
             "name": csv_row.get("name", csv_slug),
             "slug": csv_slug,
-            "active_posting_count": counts["active"],
-            "year_posting_count": counts["year"],
+            "active_posting_count": company_counts.get(cid, 0),
+            "year_posting_count": 0,  # Required by the existing Typesense schema.
         }
         if csv_row.get("icon_url"):
             doc["icon"] = csv_row["icon_url"]

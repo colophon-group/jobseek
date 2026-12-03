@@ -332,7 +332,8 @@ The `company` collection doubles as the source for the company detail page (see 
 | `description_de`, `description_fr`, `description_it` | string | per-locale variants from `company_description`; reader falls back to `description` |
 | `industry_id`, `industry_name` | scalar | en industry name from `industry.name` |
 | `industry_name_de`, `industry_name_fr`, `industry_name_it` | indexed string | per-locale display names from `industry_name`; queried together with English by industry browse/search and therefore cannot be `index: false` |
-| `active_posting_count`, `year_posting_count` | int32 | counts (refreshed by `refresh-typesense`) |
+| `active_posting_count` | int32 | active count refreshed by `refresh-typesense` |
+| `year_posting_count` | int32 | legacy required field set to zero by full company upserts |
 
 ## Indexing Pipeline
 

@@ -536,9 +536,8 @@ def ts_client():
         active_count = sum(
             1 for p in POSTINGS if p["company_id"] == company["id"] and p["is_active"]
         )
-        total_count = sum(1 for p in POSTINGS if p["company_id"] == company["id"])
         client.collections[company_col].documents[company["id"]].update(
-            {"active_posting_count": active_count, "year_posting_count": total_count}
+            {"active_posting_count": active_count}
         )
 
     yield client
@@ -845,7 +844,7 @@ class TestDataIntegrity:
                 )
                 assert refreshed["active_posting_count"] == 0
                 if collection == "company":
-                    assert refreshed["year_posting_count"] == 0
+                    assert refreshed["year_posting_count"] == document["year_posting_count"]
                 else:
                     assert refreshed["has_active_postings"] is False
         finally:
