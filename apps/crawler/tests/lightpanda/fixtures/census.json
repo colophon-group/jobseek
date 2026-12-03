@@ -1,12 +1,12 @@
 {
   "format": "jobseek.lightpanda.capability-census/v1",
   "input": {
-    "boards_row_count": 8449,
-    "boards_sha256": "28388d76265f7604eb40e72eddac0374c0ec9254910cebf7ebab934c1d126353",
+    "boards_row_count": 8450,
+    "boards_sha256": "028a6d8ded331010b4152c43ad5d75070b1a7c0586de4baec804e2f2128eafaa",
     "network_access": false,
     "sanitization": "structural-values-only-v1"
   },
-  "manifest_sha256": "d753992d16e1a54a1db3f3a84a0db7d592398192688615d1965ec4044879498a",
+  "manifest_sha256": "0f2da717b8c8d25ae8ce37131b7fc8b257bcf15a6c9b0ba05ec1dda9dcc5577b",
   "records": [
     {
       "blocker": "pinned_lightpanda_replay_required",
