@@ -1,12 +1,12 @@
 {
   "format": "jobseek.lightpanda.capability-census/v1",
   "input": {
-    "boards_row_count": 8386,
-    "boards_sha256": "47f7bd594005e68887b59b0a9d2da118b7bae43db5606c374eaf8983b094c6f5",
+    "boards_row_count": 8388,
+    "boards_sha256": "d47c2f536c9bbd638ad1c951c7c36bb1eb845fa721d1bf70ae38c876495ad50e",
     "network_access": false,
     "sanitization": "structural-values-only-v1"
   },
-  "manifest_sha256": "77c945ccdb18c1ba14ed2621593e486fd4d4f819a364d5ada2c2e3307f20d007",
+  "manifest_sha256": "4b9fda3de93aa2e8d8adf61f72f9419ce2b3e94c5cfd9819659f90cea1f09092",
   "records": [
     {
       "blocker": "pinned_lightpanda_replay_required",
@@ -7938,12 +7938,12 @@
       "compatibility_class": "navigation_dom",
       "config_shape_sha256": "89a2c4113d4c203fac55203c69ce8c0319a87aac0a2d5a09a271f99cd7dce1bd",
       "crawler_type": "nextdata",
-      "digest_sha256": "32aa7692ecabb3ad398977110480bd2f3fb54727e037b5ca80ed6e07fd0a22c6",
+      "digest_sha256": "c94b8be87c8530e1bee3ae2984b44c9b03c20a4cbc1c9e4699547e68ccd09fe9",
       "fixture": "synthetic.navigation_dom.v1",
       "id": "registry.scraper.nextdata",
       "profile_kind": "registry",
-      "source_count": 320,
-      "source_refs_sha256": "8e28f092843a3330c110fbae6bf49781e927fdfcd20316eb765ed7852fce4edb",
+      "source_count": 322,
+      "source_refs_sha256": "855b863a500c5c7fd42055e59e096e55f247d4bba8e01508bdd6e0b2b379c019",
       "status": "inventory",
       "surface": "scraper"
     }
