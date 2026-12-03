@@ -133,3 +133,39 @@ func TestSuccessFactorsLegacyRejectsGraphCyclesAndBoundedInputs(t *testing.T) {
 		t.Fatal("foreign resource")
 	}
 }
+
+func TestSuccessFactorsLegacyInitialInfoIsLiteralOnly(t *testing.T) {
+	const prefix = "//#DWR-REPLY\nvar s0={};s0.postingCount=0;"
+	for _, info := range []string{`"No jobs match your selections"`, `"No jobs match today\u0021"`} {
+		current := prefix + `dwr.engine._remoteHandleCallback('0','0',{payload:s0,info:` + info + `});`
+		initial, err := ParseSuccessFactorsDWR(current, 0, true)
+		if err != nil || initial["postingCount"] != json.Number("0") {
+			t.Fatal("valid empty callback rejected", err)
+		}
+	}
+	for _, info := range []string{`null`, `"unsupported \x00 escape"`, `"message",extra:s0`} {
+		current := prefix + `dwr.engine._remoteHandleCallback('0','0',{payload:s0,info:` + info + `});`
+		if _, err := ParseSuccessFactorsDWR(current, 0, true); err == nil {
+			t.Fatal("invalid callback accepted")
+		}
+	}
+}
+
+func TestSuccessFactorsLegacyUsesDisplayLocationAndListingDateLocale(t *testing.T) {
+	const prefix = "/career?career_ns=job_listing&company=Acme&navBarLevel=JOB_SEARCH&rcm_site_locale=en_US&career_job_req_id="
+	opts := SuccessFactorsLegacyOptions{Host: "career5.successfactors.eu", Company: "Acme"}
+	row := map[string]any{"id": "1", "title": "Engineer", "defaultLocale": "en_GB", "postingDate": "10/28/2026"}
+	locations := map[string]any{"fieldId": "location_obj", "shortVal": `["Work Location",1,"Cranbury, NJ"]`}
+	row["otherValues"] = []any{locations}
+	got, err := ParseSuccessFactorsLegacyJobs([]any{row}, opts, prefix, map[string]string{"location_obj": "Duty Station"})
+	if err != nil || len(got) != 1 || !reflect.DeepEqual(got[0]["locations"], []string{"Cranbury, NJ"}) ||
+		got[0]["date_posted"] != "2026-10-28" || got[0]["language"] != "en" {
+		t.Fatal("location display or date locale differs", got, err)
+	}
+	for _, invalid := range []string{`["Work Location",true,"Cranbury"]`, `["Work Location",1,""]`, `["Work Location",1]`} {
+		locations["shortVal"] = invalid
+		if _, err := ParseSuccessFactorsLegacyJobs([]any{row}, opts, prefix, nil); err == nil {
+			t.Fatal("invalid location tuple accepted")
+		}
+	}
+}
