@@ -203,31 +203,6 @@ uv run crawler board <slug> --pcsx-full-crawl  # Force full PCSX crawl for
 uv run pytest tests/
 ```
 
-## Cold posting enrichment
-
-Migration `0044` installs an empty typed enrichment archive. The manual
-`jobseek_condense_inactive_posting_enrichment` function takes a completed
-active-only Typesense reconciliation run, posting UUID, and the exact
-`updated_at` and `enrichment` read from that posting. It locks one row,
-checks the durable export cursor, and returns the new archive generation.
-It returns SQL `NULL` when the posting has no enrichment to move.
-Run each call in a short transaction after verifying archive recovery and
-measuring data-volume and WAL usage for the planned cohort.
-
-The canonical `enrichment` keeps the original `occupation`, `seniority`,
-and `technologies` members for taxonomy repair. A relist restores the full
-typed value before CDC stamps the active row. A statement that assigns
-`enrichment` supplies a complete replacement, including SQL `NULL`.
-
-Capture any whole-posting exports with the existing 36-column sealer before
-this migration. Its pinned schema rejects the additional generation column.
-A whole-posting exporter for the new schema must join
-`public.job_posting_enrichment_archive` by canonical posting ID and generation,
-selecting the typed cold value when the generation is set. Select the original
-36 fields in order from that projection and bind the exporter and restore
-verifier to the new schema contract. The `0043` JSON staging function rejects
-condensed rows and preserves any earlier snapshot.
-
 ## Proxy-routed transport
 
 Some hosts (e.g. `apply.starbucks.com`, `citi.eightfold.ai`) block
