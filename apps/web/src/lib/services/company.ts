@@ -98,7 +98,6 @@ export interface CompanyListEntry {
   icon: string | null;
   description: string | null;
   activeMatches: number;
-  yearMatches: number;
 }
 
 export async function searchCompaniesForWatchlist(params: {
@@ -272,7 +271,6 @@ async function _searchCompaniesForWatchlistTypesense(params: {
     const pageIds = orderedIds.slice(params.offset, params.offset + params.limit);
     if (pageIds.length === 0) return { companies: [], total };
 
-    // Fetch company details + year counts from company collection
     const companyDocs = await client.collections("company").documents().search({
       q: "*",
       filter_by: `id:[${pageIds.join(",")}]`,
@@ -295,7 +293,6 @@ async function _searchCompaniesForWatchlistTypesense(params: {
           icon: (doc?.icon as string) ?? null,
           description: (doc?.description as string) ?? null,
           activeMatches: activeMatchMap.get(id) ?? 0,
-          yearMatches: (doc?.year_posting_count as number) ?? 0,
         };
       }),
       total,
@@ -356,7 +353,6 @@ async function _searchCompaniesForWatchlistTypesense(params: {
           icon: (doc.icon as string) ?? null,
           description: (doc.description as string) ?? null,
           activeMatches: (doc.active_posting_count as number) ?? 0,
-          yearMatches: (doc.year_posting_count as number) ?? 0,
         };
       }),
       total,
@@ -390,7 +386,6 @@ async function _searchCompaniesForWatchlistTypesense(params: {
         icon: (doc.icon as string) ?? null,
         description: (doc.description as string) ?? null,
         activeMatches: (doc.active_posting_count as number) ?? 0,
-        yearMatches: (doc.year_posting_count as number) ?? 0,
       };
     }),
     total: result.found ?? 0,
@@ -895,9 +890,9 @@ export interface CompanyPostingsParams {
 async function _getCompanyPostingsImpl(
   params: CompanyPostingsParams,
   userId: string | null,
-): Promise<{ postings: SearchResultPosting[]; activeCount: number; yearCount: number; truncated?: boolean }> {
+): Promise<{ postings: SearchResultPosting[]; activeCount: number; truncated?: boolean }> {
   if (!userId && params.offset >= ANON_MAX_POSTINGS) {
-    return { postings: [], activeCount: 0, yearCount: 0, truncated: true };
+    return { postings: [], activeCount: 0, truncated: true };
   }
 
   // Pre-sort all array fields + collapse `undefined` to `null` so the
@@ -939,7 +934,7 @@ async function _getCompanyPostingsImpl(
 
 export async function getCompanyPostings(
   params: CompanyPostingsParams,
-): Promise<{ postings: SearchResultPosting[]; activeCount: number; yearCount: number; truncated?: boolean }> {
+): Promise<{ postings: SearchResultPosting[]; activeCount: number; truncated?: boolean }> {
   const userId = await getSessionUserId();
   return _getCompanyPostingsImpl(params, userId);
 }
@@ -955,7 +950,7 @@ export async function getCompanyPostings(
  */
 export async function getCompanyPostingsAnonymous(
   params: CompanyPostingsParams,
-): Promise<{ postings: SearchResultPosting[]; activeCount: number; yearCount: number; truncated?: boolean }> {
+): Promise<{ postings: SearchResultPosting[]; activeCount: number; truncated?: boolean }> {
   return _getCompanyPostingsImpl(params, null);
 }
 
@@ -973,7 +968,7 @@ export async function getCompanyPostingsAnonymous(
  */
 async function _fetchCompanyPostingsCached(
   params: NormalizedCompanyPostingsParams,
-): Promise<{ postings: SearchResultPosting[]; activeCount: number; yearCount: number }> {
+): Promise<{ postings: SearchResultPosting[]; activeCount: number }> {
   "use cache";
   cacheLife({ revalidate: CACHE_TTL_MEDIUM });
   cacheTag(companyByIdCacheTag(params.companyId));

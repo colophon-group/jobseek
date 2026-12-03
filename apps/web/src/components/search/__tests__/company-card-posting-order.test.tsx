@@ -94,7 +94,7 @@ function result(postings: SearchResultPosting[]): SearchResultCompany {
   return {
     company: { id: "company-1", name: "High Churn Co", slug: "high-churn", icon: null },
     activeMatches: 100,
-    yearMatches: 100,
+
     postings,
   };
 }

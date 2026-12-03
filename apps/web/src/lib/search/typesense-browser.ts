@@ -1,5 +1,5 @@
 import { POSTING_RESULT_PARAMETERS } from "./typesense-result-fields";
-import { buildFilterString, POSTING_BASE_FILTER, POSTING_FLOW_FILTER } from "./typesense-filters";
+import { buildFilterString, POSTING_BASE_FILTER } from "./typesense-filters";
 import {
   getTypesenseBrowserConfig,
   invalidateTypesenseBrowserConfigIfUnauthorized,
@@ -8,7 +8,6 @@ import {
 import type {
   PostingLocation,
   SearchFilters,
-  SearchEnrichment,
   SearchProvider,
   SearchResponse,
   SearchResultCompany,
@@ -90,12 +89,6 @@ interface SimilarCompanyDocument {
   name: string;
   icon?: string;
   active_posting_count?: number;
-}
-
-function oneYearAgoUnix(): number {
-  const d = new Date();
-  d.setFullYear(d.getFullYear() - 1);
-  return Math.floor(d.getTime() / 1000);
 }
 
 const SALARY_FACET_RANGES = [
@@ -250,36 +243,13 @@ async function fetchCompaniesById(
   }
 }
 
-async function fetchYearCounts(
-  cfg: TypesenseBrowserConfig,
-  companyIds: string[],
-  filterStr: string,
-  q: string,
-): Promise<Map<string, number>> {
-  if (companyIds.length === 0) return new Map();
-  const yearFilter =
-    `${POSTING_FLOW_FILTER} && first_seen_at:>${oneYearAgoUnix()} && company_id:[${companyIds.join(",")}]` +
-    (filterStr ? ` && ${filterStr}` : "");
-  const r = await searchOne<JobPostingDoc>(cfg, "job_posting", {
-    q,
-    query_by: "title",
-    filter_by: yearFilter,
-    facet_by: "company_id",
-    facet_strategy: "exhaustive",
-    max_facet_values: companyIds.length,
-    per_page: 0,
-  });
-  const counts = r.facet_counts?.[0]?.counts ?? [];
-  return new Map(counts.map((c) => [c.value, c.count]));
-}
-
 export class TypesenseBrowserProvider implements SearchProvider {
   private async cfg(): Promise<TypesenseBrowserConfig> {
     return getTypesenseBrowserConfig();
   }
 
   async search(
-    params: SearchFilters & SearchEnrichment & { keywords: string[]; offset: number; limit: number },
+    params: SearchFilters & { keywords: string[]; offset: number; limit: number },
   ): Promise<SearchResponse> {
     try {
       const cfg = await this.cfg();
@@ -303,12 +273,7 @@ export class TypesenseBrowserProvider implements SearchProvider {
       const { groups: groupedHits, ...page } = readGroupedPage(result, offset, limit);
       const companyIds = groupedHits.map((g) => g.hits[0]?.document.company_id)
         .filter((id): id is string => Boolean(id));
-      const [yearMap, companyMap] = await Promise.all([
-        params.includeYearCounts === false
-          ? new Map<string, number>()
-          : fetchYearCounts(cfg, companyIds, filterStr, keywords.join(" ")),
-        fetchCompaniesById(cfg, companyIds),
-      ]);
+      const companyMap = await fetchCompaniesById(cfg, companyIds);
 
       const companies: SearchResultCompany[] = groupedHits
         .map((g) => {
@@ -324,7 +289,6 @@ export class TypesenseBrowserProvider implements SearchProvider {
           return {
             company,
             activeMatches: g.found ?? 0,
-            yearMatches: yearMap.get(cid) ?? 0,
             postings: g.hits.map((h) => mapHitToPosting(h, locationIds)),
           };
         })
@@ -341,7 +305,7 @@ export class TypesenseBrowserProvider implements SearchProvider {
   }
 
   async listTopCompanies(
-    params: SearchFilters & SearchEnrichment & { offset: number; limit: number },
+    params: SearchFilters & { offset: number; limit: number },
   ): Promise<SearchResponse> {
     try {
       const cfg = await this.cfg();
@@ -350,7 +314,7 @@ export class TypesenseBrowserProvider implements SearchProvider {
       if (filterStr.length === 0) {
         return await this.unfiltered(cfg, offset, limit);
       }
-      return await this.filtered(cfg, filterStr, offset, limit, locationIds, params.includeYearCounts);
+      return await this.filtered(cfg, filterStr, offset, limit, locationIds);
     } catch (err) {
       logExternalError(
         "error",
@@ -367,7 +331,6 @@ export class TypesenseBrowserProvider implements SearchProvider {
     offset: number,
     limit: number,
     locationIds?: number[],
-    includeYearCounts = true,
   ): Promise<SearchResponse> {
     const activeFilter = `${POSTING_BASE_FILTER} && ${filterStr}`;
     const facetResult = await searchOne<JobPostingDoc>(cfg, "job_posting", {
@@ -394,10 +357,7 @@ export class TypesenseBrowserProvider implements SearchProvider {
     const companyIds = page.map((c) => c.value);
     const activeMap = new Map(page.map((c) => [c.value, c.count] as [string, number]));
 
-    const [yearMap, postingResults, companyMap] = await Promise.all([
-      includeYearCounts
-        ? fetchYearCounts(cfg, companyIds, filterStr, "*")
-        : new Map<string, number>(),
+    const [postingResults, companyMap] = await Promise.all([
       searchOne<JobPostingDoc>(cfg, "job_posting", {
         q: "*",
         filter_by: `company_id:[${companyIds.join(",")}] && ${activeFilter}`,
@@ -431,7 +391,6 @@ export class TypesenseBrowserProvider implements SearchProvider {
         return {
           company,
           activeMatches: activeMap.get(cid) ?? 0,
-          yearMatches: yearMap.get(cid) ?? 0,
           postings: mapHitsToPostingsByFreshness(g.hits, locationIds),
         } satisfies SearchResultCompany;
       })
@@ -466,7 +425,7 @@ export class TypesenseBrowserProvider implements SearchProvider {
         {
           q: "*",
           filter_by: "active_posting_count:>0",
-          sort_by: "active_posting_count:desc,year_posting_count:desc",
+          sort_by: "active_posting_count:desc",
           offset: rawOffset,
           limit: requestLimit,
         },
@@ -519,7 +478,6 @@ export class TypesenseBrowserProvider implements SearchProvider {
             company,
             activeMatches:
               compDoc?.active_posting_count ?? group.found ?? group.hits.length,
-            yearMatches: compDoc?.year_posting_count ?? 0,
             postings,
           });
         }
@@ -576,7 +534,6 @@ export class TypesenseBrowserProvider implements SearchProvider {
   ): Promise<{
     postings: SearchResultPosting[];
     activeCount: number;
-    yearCount: number;
   }> {
     // Throws on transport / Typesense error so the runner can distinguish
     // "errored, fall back to server action" from "legitimate zero matches".
@@ -586,7 +543,7 @@ export class TypesenseBrowserProvider implements SearchProvider {
     const baseFilter = `company_id:=${companyId}${filterStr ? ` && ${filterStr}` : ""}`;
     const q = keywords.length ? keywords.join(" ") : "*";
 
-    const [postingsResult, activeResult, yearResult] = await searchMany<JobPostingDoc>(
+    const [postingsResult] = await searchMany<JobPostingDoc>(
       cfg,
       [
         {
@@ -600,20 +557,6 @@ export class TypesenseBrowserProvider implements SearchProvider {
           per_page: limit,
           page: Math.floor(offset / limit) + 1,
         },
-        {
-          collection: "job_posting",
-          q,
-          query_by: "title",
-          filter_by: `${POSTING_BASE_FILTER} && ${baseFilter}`,
-          per_page: 0,
-        },
-        {
-          collection: "job_posting",
-          q,
-          query_by: "title",
-          filter_by: `${POSTING_FLOW_FILTER} && first_seen_at:>${oneYearAgoUnix()} && ${baseFilter}`,
-          per_page: 0,
-        },
       ],
     );
     assertCompanyPostingPage(postingsResult, { offset, limit });
@@ -623,8 +566,7 @@ export class TypesenseBrowserProvider implements SearchProvider {
     );
     return {
       postings,
-      activeCount: activeResult.found ?? 0,
-      yearCount: yearResult.found ?? 0,
+      activeCount: postingsResult.found,
     };
   }
 

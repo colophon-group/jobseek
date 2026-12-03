@@ -3,7 +3,6 @@ import "server-only";
 import {
   getPublicWatchlistPostings,
   getWatchlistPostings,
-  getWatchlistPostingYearCount,
   type WatchlistViewDetail,
   type WatchlistPostingEntry,
 } from "@/lib/services/watchlists";
@@ -28,8 +27,6 @@ export interface WatchlistPageData {
   total: number;
   /** The initial page ended at the anonymous-viewer result cap. */
   truncated: boolean;
-  /** Count of postings first seen in the last year matching the same filters. */
-  yearTotal: number;
   /** Search failed or timed out; zero counts in this payload are placeholders. */
   searchUnavailable: boolean;
   resolvedLocations: {
@@ -67,7 +64,6 @@ function degradedWatchlistPageData(
     postings: [],
     total: 0,
     truncated: false,
-    yearTotal: 0,
     searchUnavailable: true,
     resolvedLocations: [],
     resolvedOccupations: [],
@@ -112,19 +108,14 @@ async function buildWatchlistPageDataUnbounded(
   const resolvedSeniorities = compiled.resolvedSeniorities;
   const resolvedTechnologies = compiled.resolvedTechnologies;
   browserPostingFilters satisfies Omit<WatchlistPostingsParams, "offset" | "limit">;
-  const sharedCountsParams = {
+  const loadPostings = publicSnapshot ? getPublicWatchlistPostings : getWatchlistPostings;
+  const { postings, total, truncated = false } = await loadPostings({
     ...browserPostingFilters,
     abortSignal,
     failOnUnavailable: true,
-  };
-  const [{ postings, total, truncated = false }, yearTotal] = await Promise.all([
-    (publicSnapshot ? getPublicWatchlistPostings : getWatchlistPostings)({
-      ...sharedCountsParams,
-      offset: 0,
-      limit: 20,
-    }),
-    getWatchlistPostingYearCount(sharedCountsParams),
-  ]);
+    offset: 0,
+    limit: 20,
+  });
 
   return {
     detail,
@@ -133,7 +124,6 @@ async function buildWatchlistPageDataUnbounded(
     postings,
     total,
     truncated,
-    yearTotal,
     searchUnavailable: false,
     resolvedLocations,
     resolvedOccupations,

@@ -50,7 +50,7 @@ function makeData(overrides: Partial<CompanyPageData> = {}): CompanyPageData {
     },
     postings: [{ id: "broad-posting" } as CompanyPageData["postings"][number]],
     activeCount: 50,
-    yearCount: 80,
+
     parsed: emptyParsed,
     displayCurrency: "EUR",
     jobLanguages: ["*"],
@@ -93,14 +93,14 @@ beforeEach(() => {
   mocks.directPostings.mockResolvedValue({
     postings: [],
     activeCount: 0,
-    yearCount: 0,
+
     truncated: false,
   });
 });
 
 describe("loadCompanyBrowserData", () => {
   it.each([false, true])("loads deferred unfiltered results once (unavailable=%s)", async (unavailable) => {
-    const page = { postings: [], activeCount: 12, yearCount: 20 };
+    const page = { postings: [], activeCount: 12, };
     mocks.directPostings.mockResolvedValue(unavailable ? null : page);
     const result = await loadCompanyBrowserData({
       initialData: makeData({ postingsDeferred: true, postings: [], activeCount: 0 }),
@@ -150,7 +150,7 @@ describe("loadCompanyBrowserData", () => {
     mocks.directPostings.mockResolvedValue({
       postings: [{ id: "filtered" }],
       activeCount: 1,
-      yearCount: 2,
+
       truncated: false,
     });
 

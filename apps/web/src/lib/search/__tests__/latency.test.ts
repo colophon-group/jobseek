@@ -13,8 +13,8 @@ describe("search stage measurements", () => {
       await gate;
       recordSearchRetry();
     }));
-    await second.run(() => measureSearchStage("year_counts", async () => recordSearchRetry()));
-    expect(second.finish().stages).toEqual([expect.objectContaining({ stage: "year_counts", application_retries: 1 })]);
+    await second.run(() => measureSearchStage("main_search", async () => recordSearchRetry()));
+    expect(second.finish().stages).toEqual([expect.objectContaining({ stage: "main_search", application_retries: 1 })]);
     const snapshot = first.finish();
     resolve();
     await work;

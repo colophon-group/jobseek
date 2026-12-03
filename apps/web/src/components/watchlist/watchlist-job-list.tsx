@@ -7,10 +7,7 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import { CompanyIcon } from "@/components/CompanyIcon";
 import { timeAgoShort } from "@/lib/time";
 import { type WatchlistPostingEntry } from "@/lib/actions/watchlists";
-import {
-  runGetWatchlistPostings,
-  runGetWatchlistPostingYearCount,
-} from "@/lib/search/search-runner";
+import { runGetWatchlistPostings } from "@/lib/search/search-runner";
 import { useSession } from "@/components/providers/SessionProvider";
 import { useSavedJobs } from "@/components/providers/SavedJobsProvider";
 import { JobDetailPanel } from "@/components/search/job-detail-dialog";
@@ -65,7 +62,6 @@ type WatchlistJobListProps = {
   initialPostings: WatchlistPostingEntry[];
   initialTotal: number;
   initialTruncated?: boolean;
-  yearTotal: number;
   initialSearchUnavailable?: boolean;
   jobLanguages: string[];
   locale: string;
@@ -166,7 +162,6 @@ function WatchlistJobListContent({
   initialPostings,
   initialTotal,
   initialTruncated = false,
-  yearTotal,
   initialSearchUnavailable = false,
   jobLanguages,
   locale,
@@ -211,6 +206,7 @@ function WatchlistJobListContent({
     resetKey: resultMode === "narrowed" ? "narrowed-surface" : filtersKey,
     preserveDocumentScroll: resultMode !== "narrowed",
     fetcher: async ({ offset, limit }) => {
+      if (offset === 0) setSearchUnavailable(false);
       try {
         const result = await runGetWatchlistPostings(
           { ...filtersRef.current, offset, limit },
@@ -248,38 +244,6 @@ function WatchlistJobListContent({
   const aiFilterActive = resultMode !== "broad" && aiFilterState?.enabled === true;
   const postings = aiFilterActive ? aiResults.postings : normalResults.items;
   const total = aiFilterActive ? aiResults.total : normalResults.total;
-
-  // Year-count refetch on filter change. The SSR-prerendered
-  // `yearTotal` only reflects the watchlist's stored filters at page
-  // load — when the owner edits filters in-place the active count
-  // updates (via `usePaginatedLoadMore`'s reset-on-filtersKey) but the
-  // year count went stale until a full reload. Mirror that reset by
-  // keying a `useEffect` on the same `filtersKey` so both badges stay
-  // in lockstep. Issue #3344.
-  //
-  // `initialFiltersKeyRef` skips the first fetch on mount — the SSR
-  // `yearTotal` already covers it. Cancel-on-stale guards a race
-  // between rapid filter changes (we only commit the latest
-  // in-flight result).
-  const [yearTotal_, setYearTotal] = useState(yearTotal);
-  const initialFiltersKeyRef = useRef(filtersKey);
-  useEffect(() => {
-    if (resultMode === "narrowed") return;
-    if (filtersKey === initialFiltersKeyRef.current) return;
-    setSearchUnavailable(false);
-    let cancelled = false;
-    runGetWatchlistPostingYearCount(filtersRef.current).then((next) => {
-      if (cancelled) return;
-      setYearTotal(next);
-    }).catch((err) => {
-      // Keep the SSR count when this secondary statistic cannot refresh;
-      // the jobs already on screen remain valid and usable.
-      logExternalError("error", { service: "typesense", operation: "watchlist_year_count" }, err);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [filtersKey, resultMode]);
 
   const anonymousNarrowedLimitReached = aiFilterActive &&
     !isSessionPending &&
@@ -454,12 +418,7 @@ function WatchlistJobListContent({
     );
   }
 
-  // Stats row lives inside the left flex column so when the job
-  // detail panel opens on the right, the "Showing jobs ... · N
-  // active · M in the last year" line stays aligned to the postings
-  // list (not spanning across both columns). `total` reflects the
-  // live filter state, so the activeCount here updates if the user
-  // edits the watchlist filters in-place.
+  // Keep the active count aligned with the filtered postings column.
   const acceptedCountLabel = i18n._({
     id: "watchlists.jobList.acceptedCount",
     comment: "Number of matching jobs shown in a precisely narrowed watchlist",
@@ -501,7 +460,6 @@ function WatchlistJobListContent({
             jobLanguages={jobLanguages}
             locale={locale}
             activeCount={normalResults.total}
-            yearCount={yearTotal_}
             allowLanguageChange={!sharedSnapshot}
           />
         )}

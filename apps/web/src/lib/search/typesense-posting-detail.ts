@@ -3,7 +3,7 @@ import "server-only";
 import { normalizePostingTitle } from "@/lib/posting-title";
 import { logExternalError } from "@/lib/safe-external-error";
 import { getSearchClient } from "./typesense-client";
-import { withTypesenseRetry } from "./typesense-retry";
+import { assertTypesenseSearchResult, withTypesenseRetry } from "./typesense-retry";
 import { fetchTechnologyFilterSlugs } from "./typesense-taxonomy";
 
 interface JobPostingDocument extends Record<string, unknown> {
@@ -102,7 +102,7 @@ export interface IndexedPostingDetail extends IndexedPostingSnapshot {
 
 export interface IndexedPostingState {
   isActive: boolean;
-  sourceUrl: string;
+  sourceUrl: string | null;
 }
 
 const SAFE_DOCUMENT_ID_RE = /^[A-Za-z0-9_-]+$/;
@@ -225,10 +225,9 @@ export async function fetchIndexedPostingSnapshot(
 
 /**
  * Resolve the saved-job fields that intentionally stay live. A single
- * Typesense search covers a page of posting ids; missing hits and outages are
- * omitted so callers can retain their immutable snapshot values.
- * ``sourceUrl`` follows publication/locale changes for the same posting UUID;
- * the stored snapshot remains the outage fallback.
+ * Typesense search covers a page of posting ids. A posting missing from a
+ * complete result is closed and retains its saved source URL. Outages leave
+ * the saved state and URL in place.
  */
 export async function fetchIndexedPostingStates(
   postingIds: string[],
@@ -253,15 +252,25 @@ export async function fetchIndexedPostingStates(
       { label: `savedJobStates[${ids.length}]` },
     );
 
-    return new Map(
-      (result.hits ?? []).map((hit) => [
-        hit.document.id,
-        {
-          isActive: hit.document.is_active,
-          sourceUrl: requiredString(hit.document.source_url, "source_url"),
-        },
-      ]),
+    assertTypesenseSearchResult(result, { expectHits: true });
+    const hits = result.hits ?? [];
+    if (result.search_cutoff || hits.length !== result.found) {
+      throw new Error("Incomplete saved-job state search result");
+    }
+
+    const states = new Map<string, IndexedPostingState>(
+      ids.map((id) => [id, { isActive: false, sourceUrl: null }]),
     );
+    for (const { document } of hits) {
+      if (states.get(document.id)?.sourceUrl !== null || typeof document.is_active !== "boolean") {
+        throw new Error("Invalid posting in saved-job state search result");
+      }
+      states.set(document.id, {
+        isActive: document.is_active,
+        sourceUrl: requiredString(document.source_url, "source_url"),
+      });
+    }
+    return states;
   } catch (error) {
     logExternalError("warn", { service: "typesense", operation: "saved_job_states" }, error);
     return new Map();

@@ -5,6 +5,7 @@ vi.mock("server-only", () => ({}));
 const mocks = vi.hoisted(() => ({
   documents: new Map<string, unknown>(),
   searchHits: [] as unknown[],
+  searchCutoff: false,
   searchRequests: [] as Record<string, unknown>[],
   getSearchClient: vi.fn(),
   fetchTechnologyFilterSlugs: vi.fn(),
@@ -14,8 +15,9 @@ vi.mock("../typesense-client", () => ({
   getSearchClient: mocks.getSearchClient,
 }));
 
-vi.mock("../typesense-retry", () => ({
-  withTypesenseRetry: (fn: () => Promise<unknown>) => fn(),
+vi.mock(import("../typesense-retry"), async (importOriginal) => ({
+  ...await importOriginal(),
+  withTypesenseRetry: <T>(fn: () => Promise<T>) => fn(),
 }));
 
 vi.mock("../typesense-taxonomy", () => ({
@@ -61,6 +63,7 @@ const posting = {
 beforeEach(() => {
   mocks.documents.clear();
   mocks.searchHits = [posting];
+  mocks.searchCutoff = false;
   mocks.searchRequests = [];
   mocks.fetchTechnologyFilterSlugs.mockReset().mockResolvedValue(new Map([[7, "typescript"]]));
   mocks.documents.set("job_posting/posting-1", posting);
@@ -103,7 +106,9 @@ beforeEach(() => {
               search: async (request: Record<string, unknown>) => {
                 mocks.searchRequests.push(request);
                 return {
+                  found: mocks.searchHits.length,
                   hits: mocks.searchHits.map((document) => ({ document })),
+                  search_cutoff: mocks.searchCutoff,
                 };
               },
             },
@@ -253,6 +258,7 @@ describe("Typesense posting projection", () => {
       "posting-1",
       "posting-2",
       "posting-1",
+      "archived-posting",
       "bad:id",
     ]);
 
@@ -264,11 +270,21 @@ describe("Typesense posting projection", () => {
       isActive: true,
       sourceUrl: "https://example.com/jobs/1",
     });
-    expect(states.size).toBe(2);
+    expect(states.get("archived-posting")).toEqual({ isActive: false, sourceUrl: null });
+    expect(states.size).toBe(3);
     expect(mocks.searchRequests[0]).toMatchObject({
       include_fields: "id,is_active,source_url",
-      per_page: 2,
+      per_page: 3,
     });
+  });
+
+  it("keeps saved state when Typesense cuts off a search", async () => {
+    mocks.searchHits = [];
+    mocks.searchCutoff = true;
+
+    await expect(fetchIndexedPostingStates(["archived-posting"])).resolves.toEqual(
+      new Map(),
+    );
   });
 
   it("returns an empty state map when Typesense is unavailable", async () => {

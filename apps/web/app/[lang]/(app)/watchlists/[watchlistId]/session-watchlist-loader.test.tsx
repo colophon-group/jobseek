@@ -62,7 +62,7 @@ const pageData = {
   postings: [],
   total: 0,
   truncated: false,
-  yearTotal: 0,
+
   searchUnavailable: false,
   resolvedLocations: [],
   resolvedOccupations: [],
