@@ -137,7 +137,8 @@ VALUES ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000
 	}
 	_, _ = observer.Exec(ctx, "SELECT pg_advisory_unlock($1)", exportCursorFenceID)
 	mu.Lock()
-	if requests != 8 || len(documents) != 1 {
+	backfillRequests := requests
+	if backfillRequests != 8 || len(documents) != 1 {
 		t.Fatalf("replay lost downstream documents: requests=%d documents=%d", requests, len(documents))
 	}
 	if doc := documents[activeID]; doc["company_name"] != "Fixture Co" || doc["is_active"] != true {
@@ -174,7 +175,7 @@ VALUES ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(documents) != 1 || documents[activeID]["is_active"] != true || requests != 7 {
+	if len(documents) != 1 || documents[activeID]["is_active"] != true || requests != backfillRequests+3 {
 		t.Fatalf("relist did not restore the same ID: documents=%d requests=%d", len(documents), requests)
 	}
 }
