@@ -218,11 +218,16 @@ Bring up this contract before moving data.
 
 1. Apply the empty migration, then deploy the archive-aware readers and writers.
    Deploy the updated JustUp feed and its protected role verifier before
-   granting the existing feed column allowlist on the new projection. The old
-   verifier treats new grants as drift.
+   granting the existing feed column allowlist on the new projection. Refresh
+   the role before registering the archive tablespace. For a root filesystem
+   with limited restore scratch, set `feed_restore_compressed_scratch=true`
+   on the protected `install-feed-role` action. This uses the same backup lock,
+   runs the full integrity check within the existing four-hour deadline, and
+   requires at least 48 GiB of measured physical free space before setup.
 2. Place `public.job_posting_payload_archive`, its TOAST relation, and all its
    indexes on the reviewed local `jobseek_posting_archive` tablespace. Verify
-   both the mount and mapped backup recovery before using it.
+   the protected mount and take a new backup. Use that exact backup's measured
+   database size for the mapped restore before moving any posting payloads.
 3. After recording the compatible deployed commit and verified external archive
    manifest, call `jobseek_enable_posting_payload_archive(deployment_sha,
    manifest_sha256)` as the archive operator. This defaults to the protected
