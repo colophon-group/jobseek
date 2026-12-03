@@ -3,6 +3,7 @@ package queue
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -74,6 +75,36 @@ func TestAPIDetailRefusesUnimplementedConfigAndForeignRoutes(t *testing.T) {
 	p, err := InspectAPIDetail(jsonldBoardID, c, apiDetailCases[1].source, Simple)
 	if err != nil || p.Endpoint != "https://apply.workable.com/api/v2/accounts/alternate/jobs/ABC123" || p.APITokenOverride != "alternate" {
 		t.Fatal("token override changed", p, err)
+	}
+}
+
+func TestADPDetailLocationDefaultsStayBoundToTheConfiguredBoard(t *testing.T) {
+	const board = "https://workforcenow.adp.com/mascsr/default/mdf/recruitment/recruitment.html?cid=11111111-2222-3333-4444-555555555555&ccId=19000101_000001&lang=en_US"
+	config := profileConfig()
+	config["crawler_type"], config["board_url"] = "adp", board
+	config["metadata"] = `{"scraper_type":"adp","scraper_config":{"defaults":{"locations":["New York, NY, US"]}}}`
+	profile, err := InspectAPIDetail(profileBoardID, config, board+"&jobId=123_1", Simple)
+	if err != nil || profile.Profile != adpDetailProfile || profile.HTTPAPIConfig["defaults"] == nil {
+		t.Fatalf("ADP detail did not bind location defaults: %v", err)
+	}
+	ownership, err := inspectAPIDetailOwnership(profileBoardID, config)
+	if err != nil || ownership.EffectiveBoardSHA256 != profile.EffectiveBoardSHA256 {
+		t.Fatalf("ADP ownership did not bind the same configuration: %v", err)
+	}
+	otherBoard := strings.Replace(board, "19000101_000001", "19000101_000002", 1)
+	if _, err := InspectAPIDetail(profileBoardID, config, otherBoard+"&jobId=123_1", Simple); !errors.Is(err, ErrUnsupportedProfile) {
+		t.Fatalf("another ADP board gained location defaults: %v", err)
+	}
+	for _, defaults := range []string{`{"title":"Engineer"}`, `{"locations":["A"],"locations":["B"]}`, `{"locations":[]}`} {
+		config["metadata"] = `{"scraper_type":"adp","scraper_config":{"defaults":` + defaults + `}}`
+		if _, err := InspectAPIDetail(profileBoardID, config, board+"&jobId=123_1", Simple); !errors.Is(err, ErrUnsupportedProfile) {
+			t.Errorf("invalid ADP defaults admitted: %s, %v", defaults, err)
+		}
+	}
+	config["metadata"] = `{"scraper_type":"adp"}`
+	legacy, err := inspectAPIDetailOwnership(profileBoardID, config)
+	if err != nil || legacy.Profile != adpDetailProfile || strings.Contains(legacy.SourceURL, "cid=11111111-2222-3333-4444-555555555555") {
+		t.Fatalf("ADP ownership without defaults changed: %v", err)
 	}
 }
 
