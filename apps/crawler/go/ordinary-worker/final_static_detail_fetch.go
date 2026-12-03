@@ -44,6 +44,12 @@ func fetchFinalStaticDetail(ctx context.Context, client *http.Client, p q.Workda
 				return out, nil, e
 			}
 			out, e := api.ParseStaticProviderDetail(provider, string(raw))
+			if e == nil && provider == "paycor" {
+				metadata, _ := out["metadata"].(map[string]any)
+				if pay, ok := metadata["pay_range"].(string); ok {
+					out["base_salary"], e = normalizeDiscoveredSalary(pay)
+				}
+			}
 			return out, nil, e
 		}
 		if failure == nil && status == 200 && strings.TrimSpace(string(raw)) != "" {
