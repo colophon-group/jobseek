@@ -620,6 +620,43 @@ def test_attest_restore_binds_real_drill_to_current_backup(tmp_path: Path, monke
         )
 
 
+def test_attest_restore_uses_cold_mapping_and_protected_backup_size(
+    tmp_path: Path, monkeypatch
+) -> None:
+    now = 2_000_000_000
+    backup, restore = backup_restore_status(tmp_path, now)
+    drill = tmp_path / "restore-drill"
+    drill.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    drill.chmod(0o600)
+    cold_directory = tmp_path / "cold"
+    (cold_directory / "PG_16_202307071").mkdir(parents=True)
+    monkeypatch.setattr(role, "COLD_ARCHIVE_DIRECTORY", cold_directory)
+    monkeypatch.setattr(role.time, "time", lambda: now)
+    observed = []
+
+    def run(_path, label, _lock_fd, *, archive_bytes):
+        observed.append((label, archive_bytes))
+
+    monkeypatch.setattr(role, "run_restore_drill", run)
+    options = {
+        "backup_path": backup,
+        "restore_path": restore,
+        "drill_path": drill,
+        "drill_sha256": hashlib.sha256(drill.read_bytes()).hexdigest(),
+        "lock_path": tmp_path / "backup.lock",
+        "uid": os.getuid(),
+    }
+    value = json.loads(backup.read_text(encoding="utf-8"))
+    role.successful_backup_details(value).pop("backup_database_bytes", None)
+    backup.write_text(json.dumps(value), encoding="utf-8")
+    with pytest.raises(role.RoleError, match="measured restore footprint"):
+        role.attest_restore(**options)
+    role.successful_backup_details(value)["backup_database_bytes"] = 55_956_622_780
+    backup.write_text(json.dumps(value), encoding="utf-8")
+    assert role.attest_restore(**options)["success"] is True
+    assert observed == [("20261102-010000F", 55_956_622_780)]
+
+
 def test_failed_drill_invalidates_old_restore_proof(tmp_path: Path, monkeypatch) -> None:
     now = 2_000_000_000
     backup, restore = backup_restore_status(tmp_path, now)
