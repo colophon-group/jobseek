@@ -22,7 +22,7 @@ import time
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -86,7 +86,6 @@ _LOCATION_LOOKUP_INDEX_LOCK = "jobseek:location-name-lower-lookup-index"
 # the user clicks a facet labelled "N postings" and sees fewer postings than
 # the label promised (issue #3009 / #3238).
 _POSTING_BASE_FILTER = "is_active:true && has_content:!=false"
-_POSTING_FLOW_FILTER = "has_content:!=false"
 
 
 class CompanyTypesenseSyncError(RuntimeError):
@@ -2312,9 +2311,7 @@ async def sync_companies_typesense(
     # filters as the web. The previous local Postgres GROUP BY scans were the
     # last statement-timeout source in sync/refresh-typesense (issue #5752).
     loop = asyncio.get_event_loop()
-    active_counts, year_counts = await loop.run_in_executor(
-        None, _fetch_company_posting_counts, client
-    )
+    active_counts = await loop.run_in_executor(None, _fetch_company_posting_counts, client)
 
     docs: list[dict] = []
     for r in rows:
@@ -2324,7 +2321,7 @@ async def sync_companies_typesense(
             "name": r["name"],
             "slug": r["slug"],
             "active_posting_count": active_counts.get(company_id, 0),
-            "year_posting_count": year_counts.get(company_id, 0),
+            "year_posting_count": 0,  # Required by the existing Typesense schema.
         }
         if r["icon"]:
             doc["icon"] = r["icon"]
@@ -2740,29 +2737,9 @@ def _fetch_facet_counts(
     return result
 
 
-def _one_year_ago_epoch(now: datetime | None = None) -> int:
-    """Return the calendar-year cutoff used by the web's posting-flow count."""
-    current = now or datetime.now(UTC)
-    try:
-        cutoff = current.replace(year=current.year - 1)
-    except ValueError:
-        # PostgreSQL's ``interval '1 year'`` maps leap day to February 28.
-        cutoff = current.replace(year=current.year - 1, day=28)
-    return int(cutoff.timestamp())
-
-
-def _fetch_company_posting_counts(
-    client: typesense.Client,
-    now: datetime | None = None,
-) -> tuple[dict[str, int], dict[str, int]]:
-    """Return active and one-year company counts from indexed facets."""
-    active = _fetch_facet_counts(client, "company_id", _POSTING_BASE_FILTER)
-    year = _fetch_facet_counts(
-        client,
-        "company_id",
-        f"{_POSTING_FLOW_FILTER} && first_seen_at:>{_one_year_ago_epoch(now)}",
-    )
-    return active, year
+def _fetch_company_posting_counts(client: typesense.Client) -> dict[str, int]:
+    """Return active company posting counts from the index."""
+    return _fetch_facet_counts(client, "company_id", _POSTING_BASE_FILTER)
 
 
 async def refresh_typesense_counts(
@@ -2795,7 +2772,7 @@ async def refresh_typesense_counts(
     occ_facet = await loop.run_in_executor(None, _fetch_facet_counts, client, "occupation_ids")
     sen_facet = await loop.run_in_executor(None, _fetch_facet_counts, client, "seniority_id")
     tech_facet = await loop.run_in_executor(None, _fetch_facet_counts, client, "technology_ids")
-    active_map, year_map = await loop.run_in_executor(None, _fetch_company_posting_counts, client)
+    active_map = await loop.run_in_executor(None, _fetch_company_posting_counts, client)
 
     # Count refresh uses action="update" (partial merge). The taxonomy and
     # company docs are fully written by sync_*_typesense; here we only touch
@@ -2904,7 +2881,7 @@ async def refresh_typesense_counts(
         {
             "id": document_id,
             "active_posting_count": active_map.get(facet_value, 0),
-            "year_posting_count": year_map.get(facet_value, 0),
+            "year_posting_count": 0,  # Clear the retired value on existing documents.
         }
         for document_id, facet_value in targets["company"].items()
     ]
