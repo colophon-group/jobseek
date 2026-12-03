@@ -17,12 +17,12 @@ import (
 
 // A backfill holds the existing exporter fence for the whole scan. Its durable
 // cursor changes only after every document below the fixed safe cutoff has an
-// acknowledgement. A failed run can therefore be replayed as idempotent upserts.
+// acknowledgement. A failed run can replay idempotent upserts and deletions.
 type backfillSource interface {
 	Fence(context.Context, func() error) error
 	Position(context.Context) (cursor, error)
 	Cutoff(context.Context) (time.Time, error)
-	Documents(context.Context, cursor, time.Time) ([]map[string]any, cursor, error)
+	Documents(context.Context, cursor, time.Time) (postingBatch, cursor, error)
 	Save(context.Context, cursor) error
 }
 
@@ -40,30 +40,26 @@ func (b *backfillDatabase) Cutoff(ctx context.Context) (time.Time, error) {
 func (b *backfillDatabase) Save(ctx context.Context, position cursor) error {
 	return saveCursor(ctx, b.conn, position)
 }
-func (b *backfillDatabase) Documents(ctx context.Context, after cursor, cutoff time.Time) ([]map[string]any, cursor, error) {
+func (b *backfillDatabase) Documents(ctx context.Context, after cursor, cutoff time.Time) (postingBatch, cursor, error) {
 	if b.mapsLoadedAt.IsZero() || time.Since(b.mapsLoadedAt) > 10*time.Minute {
 		maps, err := loadMaps(ctx, b.conn)
 		if err != nil {
-			return nil, after, err
+			return postingBatch{}, after, err
 		}
 		b.maps, b.mapsLoadedAt = maps, time.Now()
 	}
 	rows, next, err := fetchPostings(ctx, b.conn, after, cutoff, b.settings.BatchLimit)
 	if err != nil {
-		return nil, after, err
+		return postingBatch{}, after, err
 	}
-	docs := make([]map[string]any, 0, len(rows))
-	for _, row := range rows {
-		doc, err := project(row, b.maps)
-		if err != nil {
-			return nil, after, err
-		}
-		docs = append(docs, doc)
+	batch, err := projectPostingBatch(rows, b.maps)
+	if err != nil {
+		return postingBatch{}, after, err
 	}
-	return docs, next, nil
+	return batch, next, nil
 }
 
-func backfill(ctx context.Context, source backfillSource, write func(context.Context, []map[string]any) error) (int, error) {
+func backfill(ctx context.Context, source backfillSource, write func(context.Context, postingBatch) error) (int, error) {
 	total := 0
 	err := source.Fence(ctx, func() error {
 		slog.Info("backfill.cursor_fence_acquired")
@@ -80,22 +76,23 @@ func backfill(ctx context.Context, source backfillSource, write func(context.Con
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			docs, next, err := source.Documents(ctx, position, cutoff)
+			batch, next, err := source.Documents(ctx, position, cutoff)
 			if err != nil {
 				return err
 			}
-			if len(docs) == 0 {
+			count := len(batch.Active) + len(batch.Inactive)
+			if count == 0 {
 				break
 			}
 			if !position.before(next) || !next.UpdatedAt.Before(cutoff) {
 				return errors.New("backfill batch violates keyset order or cutoff")
 			}
-			if err := write(ctx, docs); err != nil {
+			if err := write(ctx, batch); err != nil {
 				return err
 			}
 			position = next
-			total += len(docs)
-			if total%10000 < len(docs) {
+			total += count
+			if total%10000 < count {
 				slog.Info("backfill.progress", "total", total)
 			}
 		}
@@ -171,8 +168,15 @@ func runBackfill() (resultErr error) {
 	client := &http.Client{Timeout: 120 * time.Second}
 	defer client.CloseIdleConnections()
 	source := &backfillDatabase{exporter{conn: conn, settings: settings}}
-	total, err := backfill(ctx, source, func(ctx context.Context, docs []map[string]any) error {
-		return importBackfillBatch(ctx, client, settings.TypesenseURL, settings.OperationsKey, docs, 2*time.Second)
+	index := reconciliationHTTP{Client: client, BaseURL: settings.TypesenseURL, Key: settings.OperationsKey}
+	total, err := backfill(ctx, source, func(ctx context.Context, batch postingBatch) error {
+		if err := index.deleteIDs(ctx, batch.Inactive); err != nil {
+			return err
+		}
+		if len(batch.Active) == 0 {
+			return nil
+		}
+		return importBackfillBatch(ctx, client, settings.TypesenseURL, settings.OperationsKey, batch.Active, 2*time.Second)
 	})
 	if err != nil {
 		return fmt.Errorf("backfill failed after %d acknowledged documents: %w", total, err)

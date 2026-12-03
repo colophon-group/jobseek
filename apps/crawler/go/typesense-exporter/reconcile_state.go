@@ -66,7 +66,7 @@ func reconciliationStatValues(result reconciliationResult) []any {
 		result.Detected, result.Missing, result.StateMismatch, result.PayloadMismatch, result.RemoteOnlyActive, result.RemoteOnlyInactive, result.Repaired}
 }
 
-func (d *reconciliationDatabase) startRun(ctx context.Context, summary reconciliationSummary) error {
+func (d *reconciliationDatabase) startRun(ctx context.Context, summary reconciliationSummary, freshRepair bool) error {
 	// The caller holds the global reconciliation lock, so prior running ledger
 	// entries are interrupted processes, not concurrent owners.
 	if _, err := d.conn.Exec(ctx, `UPDATE cross_store_reconciliation_run SET status='interrupted', completed_at=clock_timestamp(), error_class='InterruptedRun' WHERE status='running'`); err != nil {
@@ -74,6 +74,19 @@ func (d *reconciliationDatabase) startRun(ctx context.Context, summary reconcili
 	}
 	if _, err := d.conn.Exec(ctx, `DELETE FROM cross_store_reconciliation_run WHERE completed_at < clock_timestamp()-interval '180 days'`); err != nil {
 		return err
+	}
+	if freshRepair {
+		var hasArchiveProofColumn bool
+		if err := d.conn.QueryRow(ctx, `SELECT EXISTS (
+ SELECT 1 FROM pg_attribute WHERE attrelid = 'cross_store_reconciliation_run'::regclass
+ AND attname = 'active_postings_only' AND attnum > 0 AND NOT attisdropped
+)`).Scan(&hasArchiveProofColumn); err != nil {
+			return err
+		}
+		if hasArchiveProofColumn {
+			_, err := d.conn.Exec(ctx, `INSERT INTO cross_store_reconciliation_run (run_id,mode,target_scope,active_postings_only) VALUES ($1::uuid,$2,'typesense',true)`, summary.RunID, summary.Mode)
+			return err
+		}
 	}
 	_, err := d.conn.Exec(ctx, `INSERT INTO cross_store_reconciliation_run (run_id,mode,target_scope) VALUES ($1::uuid,$2,'typesense')`, summary.RunID, summary.Mode)
 	return err

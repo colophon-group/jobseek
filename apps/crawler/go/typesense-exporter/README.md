@@ -1,7 +1,8 @@
 # Go Typesense runtime
 
-The posting CDC exporter runs with `--run`; `--refresh-counts` refreshes the
-five taxonomy/company count collections. PostgreSQL owns the posting cursor
+The posting CDC exporter runs with `--run`. It upserts active rows and deletes
+inactive posting IDs before advancing the durable cursor. `--refresh-counts`
+refreshes the five taxonomy/company count collections. PostgreSQL owns the posting cursor
 and exporter owner. `--owner` is read-only; ownership transfers use the
 explicit `--transfer-owner` compare-and-swap under the host mutation lock.
 
@@ -12,8 +13,9 @@ explicit `--transfer-owner` compare-and-swap under the host mutation lock.
 and signal handling. The maintenance workflow invokes Go directly, followed
 by the existing full reconciliation and taxonomy verification steps.
 
-- Uses the same PostgreSQL posting/company query, projection, and Typesense
-  acknowledgement parser as Go CDC. Active and inactive postings are included.
+- Uses the same PostgreSQL posting/company query and acknowledgement contract
+  as Go CDC. It scans both active and inactive rows to acknowledge every
+  position, importing active documents and deleting inactive IDs.
 - Holds the shared PostgreSQL exporter fence from safe-cutoff capture through
   the final cursor save. It does not change the durable exporter owner.
 - Scans `(updated_at, id)` from the beginning below one fixed commit-safe
@@ -53,7 +55,8 @@ cycle, and `--repair --full --fresh-cycle` establishes a new complete proof.
 - Retains the existing PostgreSQL reconciliation lock, 256-partition state,
   run ledger, exporter cursor fence, and interrupted-run recovery. It never
   advances the posting CDC cursor or changes its owner.
-- Compares IDs, active state, and the existing user-visible payload fields.
+- Compares active canonical postings with all remote postings. This includes
+  active state and the existing user-visible payload fields.
   Signed 64-bit candidate-order words remain exact. Positional arrays retain
   their order; locale and occupation ancestor arrays are compared as multisets.
 - Streams UTF-8 JSONL with a 1 MiB record bound. Transient or truncated exports
@@ -62,10 +65,13 @@ cycle, and `--repair --full --fresh-cycle` establishes a new complete proof.
 - Repairs frozen candidates under the exporter fence, rereads local rows,
   verifies index output, and proves source stability. It allows two candidate
   repair attempts and three partition attempts before retaining the failed checkpoint.
-  Deletes are bounded to 20 concurrent requests and finish before fence release.
+  Deletes batch canonical UUIDs in sets of up to 100. Legacy opaque IDs use at
+  most 20 concurrent individual requests, which finish before fence release.
 - Final legacy bucket cleanup also holds the exporter fence, refuses to delete
-  any candidate present locally, and requires a second complete export before
-  setting the durable bootstrap flag.
+  any candidate with an active canonical posting, and requires a second
+  complete export before setting the durable bootstrap flag. A fresh full
+  repair repeats this verification and records that it used active-only
+  authority when the archive migration is available.
 - `--candidate-order-benchmark-sha256` retains the readiness receipt format and
   rereads the successful durable ledger before emitting it. SIGTERM/SIGINT
   records an interrupted run and exits nonzero; wrappers retain their existing
