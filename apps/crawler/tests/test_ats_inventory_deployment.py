@@ -631,7 +631,7 @@ def test_remote_deploy_waits_for_exact_image_before_quiescing_install() -> None:
     assert 'jobseek-ats-inventory-network.service)" == success' in source
     assert "/home/deploy/.env" not in gate
     assert " 60m " in source
-    assert " 250m " in source
+    assert " 275m " in source
     assert " 150m " not in source
     assert " 5h " not in source
 
@@ -666,7 +666,8 @@ def test_runner_network_is_private_state_isolated_and_runtime_verified(tmp_path:
     assert "jobseek-ats-inventory-network.verified" in source
     assert "NETWORK_ID=" in source and "VERIFIED_AT=" in source
     assert "jobseek-crawler-mutation.lock" in source
-    assert "flock -w 300 8" in source
+    assert "flock -w 1500 8" in source
+    assert "TimeoutStartSec=28m" in NETWORK_SERVICE.read_text(encoding="utf-8")
     teardown = source[source.index("teardown() {") : source.index('if [[ "$ACTION" == teardown ]]')]
     assert teardown.index('docker network rm "$NETWORK"') < teardown.index("remove_firewall")
 

@@ -13,7 +13,7 @@ Type=oneshot
 User=root
 Group=root
 ExecStart=/usr/local/sbin/jobseek-ats-inventory-network ensure
-TimeoutStartSec=8m
+TimeoutStartSec=28m
 UMask=0077
 
 PrivateTmp=true

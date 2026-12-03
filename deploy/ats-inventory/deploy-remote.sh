@@ -133,7 +133,7 @@ read -r resolved_tag resolved_ref resolved_revision extra <<<"$resolved_release"
   printf '%s' "$ATS_GITHUB_APP_INSTALLATION_ID" | base64 | tr -d '\n'; printf '\n'
   printf '%s' "$ATS_GITHUB_APP_PRIVATE_KEY" | base64 | tr -d '\n'; printf '\n'
 } >"$payload"
-timeout --foreground --signal=TERM --kill-after=30s 250m \
+timeout --foreground --signal=TERM --kill-after=30s 275m \
   ssh "${ssh_options[@]}" "root@$TARGET_HOST" \
   "bash /opt/jobseek-ats-inventory/deploy/ats-inventory/install-host-from-stdin.sh" \
   <"$payload"
