@@ -652,26 +652,30 @@ func formatTemplate(template string, values map[string]string, require bool) (st
 func setBodyParam(body, param string, value any) (string, error) {
 	d, err := Decode([]byte(body))
 	if err == nil {
-		obj, ok := d.Value.(map[string]any)
+		return setJSONBodyParam(d, param, value)
+	}
+	return setOrderedFormParam(body, param, value)
+}
+
+func setJSONBodyParam(d *Document, param string, value any) (string, error) {
+	obj, ok := d.Value.(map[string]any)
+	if !ok {
+		return "", ErrOptions
+	}
+	parts := strings.Split(param, ".")
+	for _, p := range parts[:len(parts)-1] {
+		next, ok := obj[p].(map[string]any)
 		if !ok {
 			return "", ErrOptions
 		}
-		parts := strings.Split(param, ".")
-		for _, p := range parts[:len(parts)-1] {
-			next, ok := obj[p].(map[string]any)
-			if !ok {
-				return "", ErrOptions
-			}
-			obj = next
-		}
-		key := parts[len(parts)-1]
-		if _, exists := obj[key]; !exists {
-			d.order[reflect.ValueOf(obj)] = append(d.order[reflect.ValueOf(obj)], key)
-		}
-		obj[key] = value
-		return d.jsonBody(d.Value, true)
+		obj = next
 	}
-	return setOrderedFormParam(body, param, value)
+	key := parts[len(parts)-1]
+	if _, exists := obj[key]; !exists {
+		d.order[reflect.ValueOf(obj)] = append(d.order[reflect.ValueOf(obj)], key)
+	}
+	obj[key] = value
+	return d.jsonBody(d.Value, true)
 }
 
 // ResourceMatches permits only this immutable endpoint, its configured
