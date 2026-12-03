@@ -7,12 +7,10 @@ const mocks = vi.hoisted(() => ({
   browserLoadCompanyPostings: vi.fn(),
   browserLoadSimilarCompanies: vi.fn(),
   browserWatchlistPostings: vi.fn(),
-  browserWatchlistYearCount: vi.fn(),
   serverListTopCompanies: vi.fn(),
   serverSearchJobs: vi.fn(),
   serverGetCompanyPostings: vi.fn(),
   serverGetWatchlistPostings: vi.fn(),
-  serverGetWatchlistYearCount: vi.fn(),
 }));
 
 vi.mock("@/lib/actions/search", () => ({
@@ -26,12 +24,10 @@ vi.mock("@/lib/actions/company", () => ({
 
 vi.mock("@/lib/actions/watchlists", () => ({
   getWatchlistPostings: mocks.serverGetWatchlistPostings,
-  getWatchlistPostingYearCount: mocks.serverGetWatchlistYearCount,
 }));
 
 vi.mock("../typesense-browser-watchlist", () => ({
   getWatchlistPostingsBrowser: mocks.browserWatchlistPostings,
-  getWatchlistPostingYearCountBrowser: mocks.browserWatchlistYearCount,
 }));
 
 vi.mock("../typesense-browser", () => ({
@@ -138,7 +134,7 @@ describe("browser-direct shell refreshes", () => {
     const browserResult = {
       postings: [],
       activeCount: 7,
-      yearCount: 11,
+
     };
     mocks.browserLoadCompanyPostings.mockResolvedValue(browserResult);
     const { tryGetCompanyPostingsDirect } = await import("../search-runner");
@@ -164,7 +160,6 @@ describe("browser-direct shell refreshes", () => {
       postings: [],
       total: 7,
     });
-    mocks.browserWatchlistYearCount.mockResolvedValue(19);
     const { tryGetWatchlistSnapshotDirect } = await import("../search-runner");
 
     await expect(
@@ -173,7 +168,7 @@ describe("browser-direct shell refreshes", () => {
         locationIds: [4],
         languages: ["en"],
       }),
-    ).resolves.toEqual({ postings: [], total: 7, yearTotal: 19 });
+    ).resolves.toEqual({ postings: [], total: 7 });
     expect(mocks.browserWatchlistPostings).toHaveBeenCalledWith({
       companyIds: ["company-1"],
       locationIds: [4],
@@ -182,30 +177,23 @@ describe("browser-direct shell refreshes", () => {
       limit: 20,
     });
     expect(mocks.serverGetWatchlistPostings).not.toHaveBeenCalled();
-    expect(mocks.serverGetWatchlistYearCount).not.toHaveBeenCalled();
   });
 
   it("keeps the watchlist shell when browser validation rejects a malformed success", async () => {
     mocks.browserWatchlistPostings.mockRejectedValue(
       new Error("Typesense response was malformed"),
     );
-    mocks.browserWatchlistYearCount.mockResolvedValue(19);
     const { tryGetWatchlistSnapshotDirect } = await import("../search-runner");
 
     await expect(
       tryGetWatchlistSnapshotDirect({ companyIds: ["company-1"] }),
     ).resolves.toBeNull();
     expect(mocks.serverGetWatchlistPostings).not.toHaveBeenCalled();
-    expect(mocks.serverGetWatchlistYearCount).not.toHaveBeenCalled();
   });
 
-  it("uses browser-direct watchlist pagination and year counts without replayable actions", async () => {
+  it("uses browser-direct watchlist pagination without replayable actions", async () => {
     mocks.browserWatchlistPostings.mockResolvedValue({ postings: [], total: 4 });
-    mocks.browserWatchlistYearCount.mockResolvedValue(9);
-    const {
-      runGetWatchlistPostings,
-      runGetWatchlistPostingYearCount,
-    } = await import("../search-runner");
+    const { runGetWatchlistPostings } = await import("../search-runner");
 
     await expect(runGetWatchlistPostings({
       companyIds: ["company-1"],
@@ -216,11 +204,7 @@ describe("browser-direct shell refreshes", () => {
       total: 4,
       truncated: true,
     });
-    await expect(runGetWatchlistPostingYearCount({
-      companyIds: ["company-1"],
-    })).resolves.toBe(9);
     expect(mocks.serverGetWatchlistPostings).not.toHaveBeenCalled();
-    expect(mocks.serverGetWatchlistYearCount).not.toHaveBeenCalled();
   });
 
   it("surfaces browser watchlist failures instead of invoking a server action fallback", async () => {
@@ -280,7 +264,6 @@ describe("browser-direct shell refreshes", () => {
     expect(mocks.browserLoadCompanyPostings).not.toHaveBeenCalled();
     expect(mocks.browserLoadSimilarCompanies).not.toHaveBeenCalled();
     expect(mocks.browserWatchlistPostings).not.toHaveBeenCalled();
-    expect(mocks.browserWatchlistYearCount).not.toHaveBeenCalled();
   });
 
   it("refreshes similar companies without invoking a Server Action", async () => {

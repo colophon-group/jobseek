@@ -25,7 +25,7 @@ import { useLatest, useLatestState } from "@/lib/use-latest";
 import type { SearchResultPosting, HistogramFilters, WorkMode } from "@/lib/search";
 import type { SelectedLocation } from "@/lib/search/types";
 import { useSearchStateStore } from "@/components/providers/SearchStateProvider";
-import { ActivePostingCount, YearPostingCount } from "@/components/search/posting-count-labels";
+import { ActivePostingCount } from "@/components/search/posting-count-labels";
 import { CompanyPostingRow } from "./company-posting-row";
 import { buildSearchWatchlistDraft } from "@/lib/search/watchlist-draft";
 
@@ -37,7 +37,6 @@ interface CompanyPageProps {
   company: CompanyDetail;
   initialPostings: SearchResultPosting[];
   initialActiveCount: number;
-  initialYearCount: number;
   initialTruncated?: boolean;
   initialKeywords: string[];
   initialLocations: SelectedLocation[];
@@ -68,7 +67,6 @@ export function CompanyPage({
   company,
   initialPostings,
   initialActiveCount,
-  initialYearCount,
   initialTruncated,
   initialKeywords,
   initialLocations,
@@ -115,7 +113,6 @@ export function CompanyPage({
   const [workMode, setWorkMode, workModeRef] = useLatestState<WorkMode[]>(initialWorkMode);
   const [postings, setPostings] = useState<SearchResultPosting[]>(initialPostings);
   const [activeCount, setActiveCount] = useState(initialActiveCount);
-  const [yearCount, setYearCount] = useState(initialYearCount);
   const [showPostingId, setShowPostingId, showPostingIdRef] = useLatestState<string | null>(
     initialShowPostingId ?? searchParams.get("show"),
   );
@@ -142,7 +139,7 @@ export function CompanyPage({
   // Latest-state refs are the single source of truth for stable
   // updateUrl/runSearch/pageActions callbacks.
 
-  const hasMore = !exhausted && !isTruncated && postings.length < yearCount;
+  const hasMore = !exhausted && !isTruncated && postings.length < activeCount;
   const hasFilters = keywords.length > 0 || locations.length > 0 || occupations.length > 0 || seniorities.length > 0 || technologies.length > 0 || employmentTypes.length > 0 || workMode.length > 0 || salaryMin != null || salaryMax != null || experienceMin != null || experienceMax != null;
   const aiWatchlistDraft = useMemo(() => buildSearchWatchlistDraft({
     fallbackTitle: t({
@@ -288,7 +285,6 @@ export function CompanyPage({
       if (searchGenerationRef.current !== generation) return;
       setPostings(result.postings);
       setActiveCount(result.activeCount);
-      setYearCount(result.yearCount);
       setExhausted(result.postings.length < PAGE_SIZE);
       setIsTruncated(result.truncated ?? false);
       setSearchUnavailable(false);
@@ -331,7 +327,6 @@ export function CompanyPage({
       if (!result || searchGenerationRef.current !== generation) return;
       setPostings(result.postings);
       setActiveCount(result.activeCount);
-      setYearCount(result.yearCount);
       setExhausted(result.postings.length < PAGE_SIZE);
       setIsTruncated(result.truncated ?? false);
       setSearchUnavailable(false);
@@ -661,25 +656,17 @@ export function CompanyPage({
   }), [company.id, keywords, locations, occupations, seniorities, technologies, workMode, employmentTypes, languages]);
 
   // Desktop: stats sit inline on the language-note row (right side).
-  // Hidden on mobile so it can drop to its own row below, split
-  // left/right.
+  // On mobile the count moves to its own row.
   const statsSlot = (
     <p className="hidden whitespace-nowrap text-xs text-muted md:block">
       <ActivePostingCount count={activeCount} />
-      {" · "}
-      <YearPostingCount count={yearCount} />
     </p>
   );
-  // Mobile: dedicated row. Active left, year right.
+  // Mobile: show the active count below the toolbar.
   const statsRowMobile = (
-    <div className="flex items-center justify-between text-xs text-muted md:hidden">
-      <span>
-        <ActivePostingCount count={activeCount} />
-      </span>
-      <span>
-        <YearPostingCount count={yearCount} />
-      </span>
-    </div>
+    <p className="text-xs text-muted md:hidden">
+      <ActivePostingCount count={activeCount} />
+    </p>
   );
 
   const mainContent = (

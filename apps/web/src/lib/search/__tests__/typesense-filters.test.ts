@@ -1,11 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import {
-  POSTING_BASE_FILTER,
-  POSTING_FLOW_FILTER,
-  buildFilterString,
-} from "../typesense-filters";
+import { POSTING_BASE_FILTER, buildFilterString } from "../typesense-filters";
 
 describe("POSTING_BASE_FILTER", () => {
   it("includes is_active:true", () => {
@@ -21,27 +15,6 @@ describe("POSTING_BASE_FILTER", () => {
 
   it("composes the two clauses with `&&`", () => {
     expect(POSTING_BASE_FILTER).toBe("is_active:true && has_content:!=false");
-  });
-});
-
-// =====================================================================
-// Issue #2965: year-count queries measure FLOW (postings first seen in a
-// time window, regardless of current is_active state), not snapshot.
-// POSTING_FLOW_FILTER drops `is_active:true` so delisted-but-still-recent
-// postings count toward the "in the last year" total.
-// =====================================================================
-
-describe("POSTING_FLOW_FILTER (#2965)", () => {
-  it("does NOT include is_active — flow queries must include delisted postings", () => {
-    expect(POSTING_FLOW_FILTER).not.toContain("is_active");
-  });
-
-  it("retains has_content:!=false (don't surface broken postings)", () => {
-    expect(POSTING_FLOW_FILTER).toContain("has_content:!=false");
-  });
-
-  it("is exactly the content-quality clause", () => {
-    expect(POSTING_FLOW_FILTER).toBe("has_content:!=false");
   });
 });
 
@@ -133,54 +106,4 @@ describe("buildFilterString — input hardening", () => {
       }),
     ).toBe("");
   });
-});
-
-// =====================================================================
-// Issue #2965: every `first_seen_at:>` (year-count) filter string in the
-// Typesense providers must compose with POSTING_FLOW_FILTER, NOT
-// POSTING_BASE_FILTER. Including `is_active:true` collapses year-count
-// to active-count (an active job, by definition, was first-seen in the
-// past — so the time window selects no extra docs once is_active is on).
-//
-// Also (#3029): apply the same invariant to `services/watchlists.ts`,
-// where the watchlist-page year-count was constructed without any
-// content-quality clause, inflating the year badge vs the active badge.
-// =====================================================================
-
-describe("year-count badge filters reference POSTING_FLOW_FILTER (#2965, #3029)", () => {
-  const SOURCES = [
-    "../typesense.ts",
-    "../typesense-browser.ts",
-    "../../services/watchlists.ts",
-  ] as const;
-
-  for (const rel of SOURCES) {
-    it(`${rel}: every \`first_seen_at:>\` filter string mentions POSTING_FLOW_FILTER`, () => {
-      const path = join(__dirname, rel);
-      const src = readFileSync(path, "utf8");
-      const lines = src.split("\n");
-
-      // Match template-literal substrings starting with `first_seen_at:>`
-      // and ending at the closing backtick on the same line. The five call
-      // sites (#2965 + #3029) all build the year filter on a single line.
-      const yearFilterLines = lines.filter((line) =>
-        line.includes("first_seen_at:>") &&
-        // ignore comment-only lines so we don't false-positive on docs
-        !/^\s*\/\//.test(line),
-      );
-
-      expect(yearFilterLines.length).toBeGreaterThan(0);
-
-      for (const line of yearFilterLines) {
-        expect(
-          line.includes("POSTING_FLOW_FILTER"),
-          `expected POSTING_FLOW_FILTER in line:\n  ${line.trim()}`,
-        ).toBe(true);
-        expect(
-          line.includes("POSTING_BASE_FILTER"),
-          `year-count line must NOT use POSTING_BASE_FILTER (it inflates to is_active filter):\n  ${line.trim()}`,
-        ).toBe(false);
-      }
-    });
-  }
 });

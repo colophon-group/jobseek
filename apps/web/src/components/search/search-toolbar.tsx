@@ -69,7 +69,7 @@ interface SearchToolbarProps {
   /**
    * Optional element rendered on the right of the language-note row
    * (next to SaveSearchButton when filters are active). Used by the
-   * company page to render active/year posting counts inline.
+   * company page to render the active posting count inline.
    */
   statsSlot?: ReactNode;
   /** Search-level AI control rendered beside the existing filter control. */

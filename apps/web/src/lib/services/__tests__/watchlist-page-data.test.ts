@@ -6,7 +6,6 @@ const mocks = vi.hoisted(() => ({
   getCurrencyRates: vi.fn(),
   getPublicWatchlistPostings: vi.fn(),
   getWatchlistPostings: vi.fn(),
-  getWatchlistPostingYearCount: vi.fn(),
   logExternalError: vi.fn(),
   resolveLocationSlugs: vi.fn(),
   resolveOccupationSlugs: vi.fn(),
@@ -17,7 +16,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/services/watchlists", () => ({
   getPublicWatchlistPostings: mocks.getPublicWatchlistPostings,
   getWatchlistPostings: mocks.getWatchlistPostings,
-  getWatchlistPostingYearCount: mocks.getWatchlistPostingYearCount,
 }));
 vi.mock("@/lib/services/search", () => ({
   getCurrencyRates: mocks.getCurrencyRates,
@@ -78,7 +76,6 @@ beforeEach(() => {
   mocks.getCurrencyRates.mockResolvedValue([]);
   mocks.getPublicWatchlistPostings.mockResolvedValue({ postings: [], total: 0 });
   mocks.getWatchlistPostings.mockResolvedValue({ postings: [], total: 0 });
-  mocks.getWatchlistPostingYearCount.mockResolvedValue(0);
   mocks.resolveLocationSlugs.mockResolvedValue(new Map());
   mocks.resolveOccupationSlugs.mockResolvedValue(new Map());
   mocks.resolveSenioritySlugs.mockResolvedValue(new Map());
@@ -104,7 +101,7 @@ describe("watchlist page Typesense degradation (#7487)", () => {
     expect(result).toMatchObject({
       postings: [],
       total: 0,
-      yearTotal: 0,
+
       searchUnavailable: true,
       browserPostingFilters: null,
     });
@@ -129,37 +126,27 @@ describe("watchlist page Typesense degradation (#7487)", () => {
       detail,
       postings: [],
       total: 0,
-      yearTotal: 0,
+
       searchUnavailable: true,
     });
     expect(mocks.resolveLocationSlugs).toHaveBeenCalledWith(["zurich"], "en");
     expect(mocks.getPublicWatchlistPostings).not.toHaveBeenCalled();
   });
 
-  it.each(["postings", "year count"])(
-    "marks the page unavailable when the strict %s query fails",
-    async (operation) => {
-      const providerError = Object.assign(new Error("request timed out"), {
-        code: "ETIMEDOUT",
-      });
-      if (operation === "postings") {
-        mocks.getPublicWatchlistPostings.mockRejectedValueOnce(providerError);
-      } else {
-        mocks.getWatchlistPostingYearCount.mockRejectedValueOnce(providerError);
-      }
+  it("marks the page unavailable when the strict active postings query fails", async () => {
+    const providerError = Object.assign(new Error("request timed out"), {
+      code: "ETIMEDOUT",
+    });
+    mocks.getPublicWatchlistPostings.mockRejectedValueOnce(providerError);
 
-      const result = await buildWatchlistPageData(params);
+    const result = await buildWatchlistPageData(params);
 
-      expect(result.searchUnavailable).toBe(true);
-      expect(result.browserPostingFilters).toBeNull();
-      expect(mocks.getPublicWatchlistPostings).toHaveBeenCalledWith(
-        expect.objectContaining({ failOnUnavailable: true }),
-      );
-      expect(mocks.getWatchlistPostingYearCount).toHaveBeenCalledWith(
-        expect.objectContaining({ failOnUnavailable: true }),
-      );
-    },
-  );
+    expect(result.searchUnavailable).toBe(true);
+    expect(result.browserPostingFilters).toBeNull();
+    expect(mocks.getPublicWatchlistPostings).toHaveBeenCalledWith(
+      expect.objectContaining({ failOnUnavailable: true, abortSignal: expect.any(AbortSignal) }),
+    );
+  });
 });
 
 describe("watchlist browser refresh input (#8258)", () => {

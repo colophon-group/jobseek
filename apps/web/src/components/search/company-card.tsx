@@ -15,7 +15,7 @@ import { PendingJobIcon } from "@/components/PendingJobWarning";
 import { SaveButton } from "@/components/search/save-button";
 import { StarButton } from "@/components/search/star-button";
 import { ScrollFade } from "@/components/ui/scroll-fade";
-import { ActivePostingCount, YearPostingCount } from "@/components/search/posting-count-labels";
+import { ActivePostingCount } from "@/components/search/posting-count-labels";
 import { buildFilteredPath } from "@/lib/search/query-params";
 import type { SerializableLocation, SerializableOccupation, SerializableSeniority, SerializableTechnology } from "@/lib/search/query-params";
 import type { SearchResultCompany, SearchResultPosting, WorkMode } from "@/lib/search";
@@ -44,7 +44,7 @@ interface CompanyCardProps {
 
 function CompanyCardImpl({ locale = "en", result, keywords, locationIds, locations, occupations, seniorities, technologies, employmentTypes, workMode, salaryMinEur, salaryMaxEur, experienceMin, experienceMax, languages, onShowPosting, selectedPostingId }: CompanyCardProps) {
   const { t } = useLingui();
-  const { company, activeMatches, yearMatches } = result;
+  const { company, activeMatches } = result;
 
   const companyHref = buildFilteredPath(
     `/${locale}/company/${company.slug}`,
@@ -145,8 +145,6 @@ function CompanyCardImpl({ locale = "en", result, keywords, locationIds, locatio
       {/* Stats */}
       <p className="mt-2 text-xs text-muted">
         <ActivePostingCount count={activeMatches} />
-        {" · "}
-        <YearPostingCount count={yearMatches} />
       </p>
 
       {/* Divider */}

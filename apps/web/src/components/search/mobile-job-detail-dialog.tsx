@@ -9,11 +9,13 @@ import { useMobileDetailBreakpoint } from "./use-mobile-detail-breakpoint";
 
 interface MobileJobDetailDialogProps {
   postingId: string | null;
+  savedJobId?: string;
   onClose: () => void;
 }
 
 export function MobileJobDetailDialog({
   postingId,
+  savedJobId,
   onClose,
 }: MobileJobDetailDialogProps) {
   const isMobile = useMobileDetailBreakpoint();
@@ -55,7 +57,7 @@ export function MobileJobDetailDialog({
               Job Details
             </Trans>
           </Dialog.Title>
-          <JobDetailPanel postingId={postingId} onClose={onClose} mobile />
+          <JobDetailPanel postingId={postingId} savedJobId={savedJobId} onClose={onClose} mobile />
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

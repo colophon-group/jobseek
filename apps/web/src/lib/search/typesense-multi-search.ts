@@ -83,8 +83,7 @@ export function assertCompanyPostingPage<T>(
 /**
  * Validate the ordered result envelope returned by Typesense multi_search.
  * A missing slot or a successful HTTP response containing a per-search error
- * fails the whole batch, so callers can never pair postings with the wrong
- * active/year count.
+ * fails the whole batch so callers never accept partial results.
  */
 export function parseTypesenseMultiSearchResults<T>(
   value: unknown,

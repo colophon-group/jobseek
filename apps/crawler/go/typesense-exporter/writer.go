@@ -149,28 +149,28 @@ func (e *exporter) tick(ctx context.Context) (tickResult, error) {
 		if len(rows) == 0 {
 			return nil
 		}
-		docs := make([]map[string]any, 0, len(rows))
-		for _, row := range rows {
-			doc, err := project(row, e.maps)
-			if err != nil {
-				return fmt.Errorf("project Typesense posting: %w", err)
-			}
-			docs = append(docs, doc)
-		}
-		importStart := time.Now()
-		failed, err := importDocs(ctx, e.httpClient, e.settings.TypesenseURL, e.settings.OperationsKey, docs)
-		result.ImportDuration = time.Since(importStart)
+		batch, err := projectPostingBatch(rows, e.maps)
 		if err != nil {
+			return fmt.Errorf("project Typesense posting: %w", err)
+		}
+		index := reconciliationHTTP{Client: e.httpClient, BaseURL: e.settings.TypesenseURL, Key: e.settings.OperationsKey}
+		if err := index.deleteIDs(ctx, batch.Inactive); err != nil {
 			return fmt.Errorf("%w: %v", errTypesenseImport, err)
 		}
-		// Match the current Python exporter: deterministic per-document
-		// rejections are logged and counted, then the batch cursor advances.
-		// Whole-batch transport/protocol failures above keep it pinned.
-		for id, failure := range failed {
-			slog.Error("exporter.row_dropped", "target", "typesense", "posting_id", id,
-				"error", failure.Reason, "code", failure.Code)
+		if len(batch.Active) != 0 {
+			importStart := time.Now()
+			failed, err := importDocs(ctx, e.httpClient, e.settings.TypesenseURL, e.settings.OperationsKey, batch.Active)
+			result.ImportDuration = time.Since(importStart)
+			if err != nil {
+				return fmt.Errorf("%w: %v", errTypesenseImport, err)
+			}
+			// Keep the existing deterministic per-document rejection semantics.
+			for id, failure := range failed {
+				slog.Error("exporter.row_dropped", "target", "typesense", "posting_id", id,
+					"error", failure.Reason, "code", failure.Code)
+			}
+			result.Rejected = len(failed)
 		}
-		result.Rejected = len(failed)
 		if err := saveCursor(ctx, e.conn, next); err != nil {
 			return err
 		}

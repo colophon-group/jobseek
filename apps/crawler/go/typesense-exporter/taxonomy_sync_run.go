@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -47,32 +46,28 @@ func syncLocalCounts(ctx context.Context, pool *pgxpool.Pool, collection string)
 	}
 	return result, nil
 }
-func syncPostingCounts(ctx context.Context, pool *pgxpool.Pool, reader taxonomyReader, now time.Time) (map[string]map[string]int, map[string]int, error) {
+func syncPostingCounts(ctx context.Context, pool *pgxpool.Pool, reader taxonomyReader) (map[string]map[string]int, error) {
 	counts := map[string]map[string]int{}
 	for _, spec := range []struct{ collection, field string }{{"location", "location_ids"}, {"occupation", "occupation_ids"}, {"seniority", "seniority_id"}, {"technology", "technology_ids"}} {
-		values, err := fetchFacetCounts(ctx, reader.Client, reader.BaseURL, reader.Key, spec.field, postingBaseFilter)
+		values, err := fetchFacetCounts(ctx, reader.Client, reader.BaseURL, reader.Key, spec.field)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, nil, ctx.Err()
+				return nil, ctx.Err()
 			}
 			slog.Warn("typesense.sync.facet_unavailable", "collection", spec.collection)
 			values, err = syncLocalCounts(ctx, pool, spec.collection)
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		counts[spec.collection] = values
 	}
-	company, err := fetchFacetCounts(ctx, reader.Client, reader.BaseURL, reader.Key, "company_id", postingBaseFilter)
+	company, err := fetchFacetCounts(ctx, reader.Client, reader.BaseURL, reader.Key, "company_id")
 	if err != nil {
-		return nil, nil, errors.New("company active facet is unavailable")
+		return nil, errors.New("company active facet is unavailable")
 	}
 	counts["company"] = company
-	year, err := fetchFacetCounts(ctx, reader.Client, reader.BaseURL, reader.Key, "company_id", fmt.Sprintf("%s && first_seen_at:>%d", postingFlowFilter, oneYearAgoEpoch(now)))
-	if err != nil {
-		return nil, nil, errors.New("company year facet is unavailable")
-	}
-	return counts, year, nil
+	return counts, nil
 }
 func notifySyncTypeahead(ctx context.Context, client *http.Client, endpoint, token string) bool {
 	if endpoint == "" || token == "" {
@@ -180,15 +175,15 @@ func syncTaxonomiesContext(parent context.Context, before ...renameNameMaps) (ru
 			slog.Error("typesense.rename_detection.failed")
 		}
 	}
-	counts, year, err := syncPostingCounts(ctx, pool, reader, time.Now().UTC())
+	counts, err := syncPostingCounts(ctx, pool, reader)
 	if err != nil {
 		return err
 	}
-	applySyncCounts(documents, counts, year)
+	applySyncCounts(documents, counts)
 	if err := publishSyncTaxonomies(ctx, newTaxonomyPublisher(reader), documents); err != nil {
 		return err
 	}
-	if _, err := refreshCounts(ctx, false, pool, client, settings.TypesenseURL, settings.OperationsKey, time.Now().UTC()); err != nil {
+	if _, err := refreshCounts(ctx, false, pool, client, settings.TypesenseURL, settings.OperationsKey); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

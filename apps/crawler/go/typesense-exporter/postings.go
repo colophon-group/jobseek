@@ -34,8 +34,29 @@ type postingQuerier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
+type postingBatch struct {
+	Active   []map[string]any
+	Inactive []string
+}
+
+func projectPostingBatch(rows []Row, maps Maps) (postingBatch, error) {
+	batch := postingBatch{Active: make([]map[string]any, 0, len(rows))}
+	for _, row := range rows {
+		if !row.IsActive {
+			batch.Inactive = append(batch.Inactive, row.ID)
+			continue
+		}
+		document, err := project(row, maps)
+		if err != nil {
+			return postingBatch{}, err
+		}
+		batch.Active = append(batch.Active, document)
+	}
+	return batch, nil
+}
+
 // fetchPostings is read-only. Its caller may advance the durable cursor only
-// after every projected document receives a Typesense acknowledgement.
+// after Typesense acknowledges the batch's upserts and deletions.
 func fetchPostings(ctx context.Context, db postingQuerier, after cursor, cutoff time.Time, limit int) ([]Row, cursor, error) {
 	if limit < 1 || limit > 2000 {
 		return nil, after, fmt.Errorf("posting batch limit must be 1..2000")

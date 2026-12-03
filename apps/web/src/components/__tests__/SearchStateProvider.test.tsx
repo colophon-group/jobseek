@@ -143,7 +143,7 @@ describe("shouldRestoreSnapshot — #2989 regression", () => {
         {
           company: { id: "c1", name: "Acme", slug: "acme", icon: null },
           activeMatches: 1,
-          yearMatches: 1,
+
           postings: [],
         },
       ] as SearchResultCompany[],

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -67,13 +66,32 @@ VALUES ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
-	documents := map[string]map[string]any{}
+	const activeID = "00000000-0000-0000-0000-000000000001"
+	const inactiveID = "00000000-0000-0000-0000-000000000002"
+	documents := map[string]map[string]any{inactiveID: {"id": inactiveID, "is_active": false}}
 	requests := 0
 	failSecond := true
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		requests++
+		if r.Method == http.MethodDelete {
+			id := map[string]string{"id: [" + activeID + "]": activeID, "id: [" + inactiveID + "]": inactiveID}[r.URL.Query().Get("filter_by")]
+			if r.URL.Path != "/collections/job_posting/documents" || id == "" {
+				t.Errorf("unexpected delete endpoint: %s", r.URL)
+			}
+			deleted := 0
+			if _, exists := documents[id]; exists {
+				delete(documents, id)
+				deleted = 1
+			}
+			if failSecond {
+				fmt.Fprint(w, `{}`) // Model a successful delete with a lost acknowledgement.
+			} else {
+				fmt.Fprintf(w, `{"num_deleted":%d}`, deleted)
+			}
+			return
+		}
 		if r.URL.Path != "/collections/job_posting/documents/import" || r.URL.Query().Get("action") != "upsert" {
 			t.Errorf("unexpected import endpoint: %s", r.URL)
 		}
@@ -82,26 +100,19 @@ VALUES ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000
 			t.Error(err)
 		}
 		documents[doc["id"].(string)] = doc // Model a write with a lost acknowledgement.
-		if requests == 2 && failSecond {
-			fmt.Fprint(w, `{}`)
-		} else {
-			fmt.Fprint(w, `{"success":true}`)
-		}
+		fmt.Fprint(w, `{"success":true}`)
 	}))
 	defer server.Close()
 	newSource := func() *backfillDatabase {
 		return &backfillDatabase{exporter{conn: conn, settings: exporterSettings{BatchLimit: 1}, mapsLoadedAt: time.Now()}}
 	}
-	write := func(ctx context.Context, docs []map[string]any) error {
+	index := reconciliationHTTP{BaseURL: server.URL, Client: server.Client(), Key: "fixture-key"}
+	write := func(ctx context.Context, batch postingBatch) error {
 		var acquired bool
 		if err := observer.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", exportCursorFenceID).Scan(&acquired); err != nil || acquired {
 			t.Fatalf("another exporter entered the scan fence: acquired=%v err=%v", acquired, err)
 		}
-		failed, err := importDocs(ctx, server.Client(), server.URL, "fixture-key", docs)
-		if len(failed) != 0 {
-			return fmt.Errorf("fixture import rejected")
-		}
-		return err
+		return writeBackfillBatch(ctx, index, batch, 0)
 	}
 	if _, err := backfill(ctx, newSource(), write); err == nil {
 		t.Fatal("ambiguous acknowledgement accepted")
@@ -117,7 +128,7 @@ VALUES ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000
 		t.Fatalf("replay total=%d error=%v", total, err)
 	}
 	position, err = loadCursor(ctx, conn)
-	if err != nil || position.ID != "00000000-0000-0000-0000-000000000002" {
+	if err != nil || position.ID != inactiveID {
 		t.Fatalf("wrong final cursor: %v %v", position, err)
 	}
 	var acquired bool
@@ -126,13 +137,45 @@ VALUES ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000
 	}
 	_, _ = observer.Exec(ctx, "SELECT pg_advisory_unlock($1)", exportCursorFenceID)
 	mu.Lock()
-	defer mu.Unlock()
-	if requests != 4 || len(documents) != 2 {
+	backfillRequests := requests
+	if backfillRequests != 8 || len(documents) != 1 {
 		t.Fatalf("replay lost downstream documents: requests=%d documents=%d", requests, len(documents))
 	}
-	for id, doc := range documents {
-		if doc["company_name"] != "Fixture Co" || doc["is_active"] != strings.HasSuffix(id, "1") {
-			t.Fatalf("incorrect active/inactive projection: %v", doc)
-		}
+	if doc := documents[activeID]; doc["company_name"] != "Fixture Co" || doc["is_active"] != true {
+		t.Fatalf("incorrect active posting projection: %v", doc)
+	}
+	failSecond = true
+	mu.Unlock()
+
+	// The ongoing exporter pins the cursor if it cannot verify the delete.
+	if _, err := conn.Exec(ctx, `INSERT INTO exporter_state VALUES ($1, 'go', now())`, typesenseOwnerKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `UPDATE job_posting SET is_active = false, updated_at = now() - interval '10 minutes' WHERE id = $1::uuid`, activeID); err != nil {
+		t.Fatal(err)
+	}
+	exporter := exporter{conn: conn, settings: exporterSettings{BatchLimit: 1, OperationsKey: "fixture-key", TypesenseURL: server.URL}, mapsLoadedAt: time.Now(), httpClient: server.Client()}
+	if _, err := exporter.tick(ctx); err == nil {
+		t.Fatal("incremental export accepted an ambiguous delete")
+	}
+	if cursorAfterFailure, err := loadCursor(ctx, conn); err != nil || cursorAfterFailure.ID != inactiveID {
+		t.Fatalf("delete failure advanced the CDC cursor: %v %v", cursorAfterFailure, err)
+	}
+	mu.Lock()
+	failSecond = false
+	mu.Unlock()
+	if result, err := exporter.tick(ctx); err != nil || result.Read != 1 || result.Position.ID != activeID {
+		t.Fatalf("incremental replay failed: %v %v", result, err)
+	}
+	if _, err := conn.Exec(ctx, `UPDATE job_posting SET is_active = true, updated_at = now() - interval '5 minutes' WHERE id = $1::uuid`, activeID); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := exporter.tick(ctx); err != nil || result.Read != 1 {
+		t.Fatalf("relist export failed: %v %v", result, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(documents) != 1 || documents[activeID]["is_active"] != true || requests != backfillRequests+3 {
+		t.Fatalf("relist did not restore the same ID: documents=%d requests=%d", len(documents), requests)
 	}
 }

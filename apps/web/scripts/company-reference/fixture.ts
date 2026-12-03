@@ -57,5 +57,5 @@ export async function seedUser(sql: ReturnType<typeof fixtureClient>, suffix = r
 }
 
 export function companyDocument(id = randomUUID(), name = "Fixture Company") {
-  return { id, name, slug: `fixture-${id}`, icon: null, active_posting_count: 1, year_posting_count: 1 };
+  return { id, name, slug: `fixture-${id}`, icon: null, active_posting_count: 1 };
 }

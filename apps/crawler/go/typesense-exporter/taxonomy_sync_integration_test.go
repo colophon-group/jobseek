@@ -66,6 +66,9 @@ func testSyncRuntimeFixture(t *testing.T, dsn, schema string) {
 		}
 		if collection == "job_posting" {
 			facets++
+			if filter := r.URL.Query().Get("filter_by"); filter != postingBaseFilter {
+				t.Errorf("unexpected posting count filter %q", filter)
+			}
 			fmt.Fprint(w, `{"facet_counts":[]}`)
 			return
 		}
@@ -110,11 +113,11 @@ func testSyncRuntimeFixture(t *testing.T, dsn, schema string) {
 	}
 	mutex.Lock()
 	defer mutex.Unlock()
-	if upserts != 5 || updates != 5 || facets != 12 || censuses != 2 {
+	if upserts != 5 || updates != 5 || facets != 10 || censuses != 2 {
 		t.Fatalf("incomplete runtime: upsert=%d update=%d facets=%d census=%d", upserts, updates, facets, censuses)
 	}
 	company := docs["company"]["00000000-0000-0000-0000-000000000001"]
-	if company["description_fr"] != "<p>Bonjour</p>" || company["active_posting_count"] != float64(0) {
+	if company["description_fr"] != "<p>Bonjour</p>" || company["active_posting_count"] != float64(0) || company["year_posting_count"] != float64(0) {
 		t.Fatal("runtime company payload changed")
 	}
 }

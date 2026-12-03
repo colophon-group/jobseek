@@ -236,7 +236,6 @@ vi.mock("@/lib/search/typesense-filters", () => ({
     return parts.join(" && ");
   }),
   POSTING_BASE_FILTER: "is_active:true",
-  POSTING_FLOW_FILTER: "has_content:!=false",
 }));
 
 

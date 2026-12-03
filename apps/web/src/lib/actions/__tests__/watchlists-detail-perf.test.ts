@@ -123,7 +123,6 @@ vi.mock("@/lib/search/typesense-client", () => ({
 vi.mock("@/lib/search/typesense-filters", () => ({
   buildFilterString: vi.fn(() => ""),
   POSTING_BASE_FILTER: "is_active:true",
-  POSTING_FLOW_FILTER: "has_content:!=false",
 }));
 
 
