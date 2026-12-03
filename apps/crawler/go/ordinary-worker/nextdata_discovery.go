@@ -165,6 +165,10 @@ func discoverNextdataWithPages(ctx context.Context, verified *http.Client, p que
 	if err != nil || verified == nil || p.Provider != "nextdata" || p.Endpoint != o.BoardURL {
 		return result, queue.ErrConfiguration
 	}
+	filter, err := queue.NextdataTitleFilter(config, o)
+	if err != nil {
+		return result, err
+	}
 	client := *verified
 	client.Jar, _ = cookiejar.New(nil)
 	if len(o.Headers) > 0 {
@@ -237,6 +241,18 @@ func discoverNextdataWithPages(ctx context.Context, verified *http.Client, p que
 			title, err := executor.CoerceText(j.Title)
 			if err != nil {
 				return nil, err
+			}
+			if filter != nil {
+				if title == nil || strings.TrimSpace(*title) == "" {
+					return nil, apisniffer.ErrInventory
+				}
+				keep, err := filter.Matches(*title)
+				if err != nil {
+					return nil, err
+				}
+				if !keep {
+					continue
+				}
 			}
 			description, err := executor.CoerceText(j.Description)
 			if err != nil {

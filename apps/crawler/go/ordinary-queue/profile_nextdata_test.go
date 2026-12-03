@@ -130,3 +130,31 @@ func TestItemListBrowserProjectionBindsStrictHeldDocument(t *testing.T) {
 		t.Fatal("unqualified expression admitted")
 	}
 }
+
+func TestNextdataTitleFilterRequiresCompleteStaticInventoryWithTitles(t *testing.T) {
+	const base = `{"path":"jobs","url_template":"https://example.com/jobs/{id}","fields":{"title":"title"}`
+	const filter = `,"job_filter":{"field":"title","exclude":"(?i)banco de talentos"}`
+	config := profileConfig()
+	config["crawler_type"] = "nextdata"
+	config["metadata"] = base + filter + "}"
+	profile, err := InspectRichMonitor(profileBoardID, config)
+	if err != nil || profile.Profile != "nextdata.embedded-items/v1" {
+		t.Fatalf("static rich inventory rejected a title filter: %v", err)
+	}
+	for _, metadata := range []string{
+		`{"path":"jobs","url_template":"https://example.com/jobs/{id}"` + filter + "}",
+		base + `,"job_filter":{"field":"description","exclude":"training"}}`,
+		base + `,"job_filter":{"field":"title","exclude":"("}}`,
+		base + filter + `,"pagination":{"path":"pagination","page_count":"pages"}}`,
+	} {
+		config["metadata"] = metadata
+		if _, err := InspectRichMonitor(profileBoardID, config); err == nil {
+			t.Errorf("unsupported title filtering config admitted: %s", metadata)
+		}
+	}
+	config["monitor_needs_browser"] = "1"
+	config["metadata"] = base + filter + `,"render":true}`
+	if _, err := InspectRichMonitor(profileBoardID, config); err == nil {
+		t.Fatal("unqualified rendered title filter admitted")
+	}
+}

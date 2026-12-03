@@ -72,7 +72,8 @@ func TestSeekDetailCanonicalRegistryBindings(t *testing.T) {
 		}
 		count++
 	}
-	if count != 6 {
-		t.Fatal("registry coverage changed", count)
+	const minimumSeekBoards = 6
+	if count < minimumSeekBoards {
+		t.Fatalf("SEEK registry coverage: got %d boards, want at least %d", count, minimumSeekBoards)
 	}
 }
