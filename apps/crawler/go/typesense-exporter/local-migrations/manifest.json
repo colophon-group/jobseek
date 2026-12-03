@@ -1,6 +1,6 @@
 {
   "schema": "jobseek.local-schema-migrations/v1",
-  "head": "0042",
+  "head": "0043",
   "source_hashes": {
     "src/migrations/env.py": "12e05eb24e5cad089f790440d19c48190cf0feb0f2630daf011507c1fe5d1b3e",
     "src/migrations/versions/0001_initial_schema.py": "c8f8ed971c1ddbfd9a8516b1b42e2083bbd2df02a51299d0b22fee8681571b30",
@@ -45,11 +45,13 @@
     "src/migrations/versions/0040_add_ordinary_detail_handoff.py": "0bf650efc9c71cdbf3843a8d267674bff39b52849332fdaf670e025f959bfc8c",
     "src/migrations/versions/0041_bind_default_monitor_receipts.py": "0c4a322becf2be680f0408c6844fb5beffb5cd980a1e64687e0a00ec4228e3f1",
     "src/migrations/versions/0042_record_source_coverage_history.py": "e1e117af8d008bb8d029008ab3d05593667d4779fa03a738a2c4f88b9ebedb12",
+    "src/migrations/versions/0043_stage_inactive_posting_archive.py": "75f120d7f38b125f5b3ff4039c65dde0ebcc94b257f68267ed292ca7d88b7a3a",
     "src/migrations/sql/ordinary_cold_lease_index.sql": "bc476ad155560aeae2357c18547ea277d8fdb36fb679375e520e65c31d793be6",
     "src/migrations/sql/ordinary_detail_handoff.sql": "363826a22dbbd4da22bd3d83c860f5ea7f064e8d281bf3a2227d5b1411528c03",
     "src/migrations/sql/ordinary_worker_ownership.sql": "0554b287e9acd807be996e1c79642c0f88b9f58b426855ab379b5a17b0a4ab6b",
     "src/migrations/sql/ordinary_worker_receipt_host.sql": "5a60bb2e2ab766248ecfab5ba5a47895e893d66cea772684367d58532cb909de",
-    "src/migrations/sql/ordinary_worker_write_fence.sql": "5a475b7ab9a78fe115510c1d0d97d0ea4f2dec4b68cb63da6025096bb73b86bb"
+    "src/migrations/sql/ordinary_worker_write_fence.sql": "5a475b7ab9a78fe115510c1d0d97d0ea4f2dec4b68cb63da6025096bb73b86bb",
+    "src/migrations/sql/posting_archive.sql": "f3971c1e4f12aac41cb3502f04037e32212f6b8f65242cec9f0d418de63b5737"
   },
   "revisions": [
     {
@@ -620,6 +622,18 @@
         "UPDATE alembic_version SET version_num='0042' WHERE alembic_version.version_num = '0041';"
       ],
       "statements_sha256": "624614480f1888fa04bba498b669928abbd9ef75b91beb59cdb7ea114ccdbb80"
+    },
+    {
+      "id": "0043",
+      "previous": "0042",
+      "file": "0043.sql",
+      "sha256": "cd74f705f69141901ba79fa76b03f8e24fd5fd8f0746e3b13dbe5d3a50a7c0f9",
+      "special": "",
+      "statements": [
+        "ALTER TABLE public.cross_store_reconciliation_run\nADD COLUMN active_postings_only boolean NOT NULL DEFAULT false;\n\nCREATE TABLE public.job_posting_archive (\n    posting_id uuid PRIMARY KEY REFERENCES public.job_posting(id) ON DELETE RESTRICT,\n    source_updated_at timestamptz NOT NULL,\n    archived_at timestamptz NOT NULL DEFAULT clock_timestamp(),\n    reconciliation_run_id uuid NOT NULL,\n    reconciliation_started_at timestamptz NOT NULL,\n    payload jsonb NOT NULL,\n    CHECK (source_updated_at < reconciliation_started_at),\n    CHECK (jsonb_typeof(payload) = 'object'),\n    CHECK (payload ->> 'id' IS NOT DISTINCT FROM posting_id::text),\n    CHECK (payload -> 'is_active' IS NOT DISTINCT FROM 'false'::jsonb)\n);\nCOMMENT ON TABLE public.job_posting_archive IS\n    'Operator-staged inactive posting snapshots. Canonical identities and payloads remain readable in job_posting.';\nCOMMENT ON COLUMN public.job_posting_archive.payload IS\n    'Full source posting as JSON, including its description hash. Restore typed fields with jsonb_populate_record.';\n\nCREATE FUNCTION public.jobseek_stage_inactive_posting_archive(\n    proof_run uuid,\n    after_posting_id uuid,\n    page_limit integer\n)\nRETURNS TABLE (scanned_count integer, archived_count integer, next_posting_id uuid)\nLANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$\nDECLARE\n    proof_started_at timestamptz;\n    export_cursor text;\n    acknowledged_at timestamptz;\n    acknowledged_id uuid;\nBEGIN\n    IF proof_run IS NULL OR page_limit IS NULL OR page_limit NOT BETWEEN 1 AND 1000 THEN\n        RAISE EXCEPTION 'posting archive requires an exact reconciliation run and a page size from 1 through 1000'\n            USING ERRCODE = '22023';\n    END IF;\n\n    -- The native writer, index reconciliation, and archive use the same\n    -- Typesense cursor fence. A batch stages rows under one short transaction.\n    IF NOT pg_try_advisory_xact_lock(20916294560073035::bigint) THEN\n        RAISE EXCEPTION 'posting archive is waiting for the Typesense export cursor fence'\n            USING ERRCODE = '55P03';\n    END IF;\n    SELECT run.started_at INTO proof_started_at\n    FROM public.cross_store_reconciliation_run AS run\n    WHERE run.run_id = proof_run\n      AND run.active_postings_only\n      AND run.status = 'success'\n      AND run.mode = 'repair'\n      AND run.target_scope = 'typesense'\n      AND run.partitions_completed = 256\n      AND run.unresolved = 0\n      AND run.completed_at >= run.started_at;\n    IF NOT FOUND THEN\n        RAISE EXCEPTION 'posting archive requires a completed active-only Typesense repair cycle'\n            USING ERRCODE = '55000';\n    END IF;\n\n    SELECT state.value INTO export_cursor\n    FROM public.exporter_state AS state\n    WHERE state.key = 'last_export_ts:typesense:job_posting';\n    IF export_cursor IS NULL OR export_cursor !~\n        '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})[|][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'\n    THEN\n        RAISE EXCEPTION 'posting archive requires an acknowledged Typesense keyset cursor'\n            USING ERRCODE = '55000';\n    END IF;\n    acknowledged_at := split_part(export_cursor, '|', 1)::timestamptz;\n    acknowledged_id := split_part(export_cursor, '|', 2)::uuid;\n\n    RETURN QUERY\n    WITH page AS MATERIALIZED (\n        -- Page over a bounded number of identity rows before filtering by\n        -- status. Pages containing only active rows still advance the cursor.\n        SELECT posting.id\n        FROM public.job_posting AS posting\n        WHERE posting.id >= coalesce(after_posting_id, '00000000-0000-0000-0000-000000000000'::uuid)\n          AND posting.id IS DISTINCT FROM after_posting_id\n        ORDER BY posting.id\n        LIMIT page_limit\n    ), eligible AS MATERIALIZED (\n        SELECT posting.id, posting.updated_at, to_jsonb(posting) AS payload\n        FROM page\n        JOIN public.job_posting AS posting ON posting.id = page.id\n        WHERE NOT posting.is_active\n          AND posting.updated_at < proof_started_at\n          AND (posting.updated_at, posting.id) <= (acknowledged_at, acknowledged_id)\n        ORDER BY posting.id\n        -- Refuse to advance past a row currently locked by a relist. The\n        -- caller can retry this same page instead of silently losing a row.\n        FOR UPDATE OF posting NOWAIT\n    ), staged AS (\n        INSERT INTO public.job_posting_archive AS retained\n            (posting_id, source_updated_at, reconciliation_run_id, reconciliation_started_at, payload)\n        SELECT eligible.id, eligible.updated_at, proof_run, proof_started_at, eligible.payload\n        FROM eligible\n        ON CONFLICT (posting_id) DO UPDATE SET\n            source_updated_at = EXCLUDED.source_updated_at,\n            archived_at = clock_timestamp(),\n            reconciliation_run_id = EXCLUDED.reconciliation_run_id,\n            reconciliation_started_at = EXCLUDED.reconciliation_started_at,\n            payload = EXCLUDED.payload\n        WHERE retained.source_updated_at <= EXCLUDED.source_updated_at\n          AND retained.payload IS DISTINCT FROM EXCLUDED.payload\n        RETURNING retained.posting_id\n    )\n    SELECT (SELECT count(*)::integer FROM page),\n           (SELECT count(*)::integer FROM staged),\n           (SELECT page.id FROM page ORDER BY page.id DESC LIMIT 1);\nEND;\n$$;\nREVOKE ALL ON FUNCTION public.jobseek_stage_inactive_posting_archive(uuid, uuid, integer) FROM PUBLIC;\nCOMMENT ON FUNCTION public.jobseek_stage_inactive_posting_archive(uuid, uuid, integer) IS\n    'Stages an explicitly paged, acknowledged inactive posting cohort. Run each page in its own transaction.';;",
+        "UPDATE alembic_version SET version_num='0043' WHERE alembic_version.version_num = '0042';"
+      ],
+      "statements_sha256": "6af12cb602d00aa5d6bd7d33b410e7520e84aa3a09241ecbed0801ff5d75b1af"
     }
   ]
 }
