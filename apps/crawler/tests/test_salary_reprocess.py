@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import src.salary_reprocess as salary_reprocess
 from src.cli import parse_args
@@ -14,15 +15,49 @@ def _compact(sql: str) -> str:
     return " ".join(sql.split())
 
 
-def test_include_inactive_drops_only_active_predicate() -> None:
+def test_include_inactive_uses_archive_for_locations_and_description_locale() -> None:
     active_sql = _compact(_country_rows_sql(limit=None, include_inactive=False))
     inactive_sql = _compact(_country_rows_sql(limit=None, include_inactive=True))
 
+    assert "FROM job_posting jp" in active_sql
     assert "WHERE jp.location_ids && $1::int[] AND jp.is_active" in active_sql
+    assert "FROM public.job_posting_with_inactive_payload jp" in inactive_sql
     assert "WHERE jp.location_ids && $1::int[]" in inactive_sql
     assert "AND jp.is_active" not in inactive_sql
     assert "jp.is_active" in inactive_sql
     assert "JOIN LATERAL" in inactive_sql
+    assert "ORDER BY (locale = jp.locales[1]) DESC NULLS LAST" in inactive_sql
+    assert "AND NOT jp.tdm_reserved" in inactive_sql
+    assert _compact(salary_reprocess._UPDATE_SQL).startswith("UPDATE job_posting ")
+
+
+async def test_salary_counts_keep_active_and_inactive_classification() -> None:
+    active_counts = {"total": 1, "covered": 1}
+    historical_counts = {
+        "total": 3,
+        "covered": 2,
+        "active_total": 1,
+        "active_covered": 1,
+        "inactive_total": 2,
+        "inactive_covered": 1,
+    }
+    conn = AsyncMock()
+    conn.fetchrow.side_effect = [active_counts, historical_counts]
+
+    active = await salary_reprocess._before_counts(conn, {"DE": [1, 2]})
+    assert active == {"DE": active_counts}
+    sql, location_ids = conn.fetchrow.await_args.args
+    assert "FROM job_posting WHERE is_active AND location_ids && $1::int[]" in _compact(sql)
+    assert location_ids == [1, 2]
+
+    historical = await salary_reprocess._before_counts(conn, {"DE": [1, 2]}, include_inactive=True)
+    assert historical == {"DE": historical_counts}
+    sql, location_ids = conn.fetchrow.await_args.args
+    normalized = _compact(sql)
+    assert "FROM public.job_posting_with_inactive_payload" in normalized
+    assert "WHERE location_ids && $1::int[]" in normalized
+    assert "COUNT(*) FILTER (WHERE NOT is_active AND salary_eur > 0)" in normalized
+    assert location_ids == [1, 2]
 
 
 def test_country_set_all_includes_both_salary_scopes() -> None:
