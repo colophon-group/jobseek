@@ -3684,7 +3684,7 @@ def test_typesense_readiness_is_required_before_arming_crawler_rollback() -> Non
     arm = script.index("\narm_deploy_rollback\n")
 
     assert preflight < arm
-    assert "jq -e '.ok == true'" in script[preflight:arm]
+    assert 'json.load(sys.stdin).get("ok") is True' in script[preflight:arm]
     assert "Typesense is not ready for crawler deployment or rollback" in script[preflight:arm]
 
 
