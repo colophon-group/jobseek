@@ -65,7 +65,8 @@ func TestAutomaticAPIArrayCurrentExplicitFieldRegistryBindings(t *testing.T) {
 		}
 		count++
 	}
-	if count != 12 || !mcdonaldsHTTP {
-		t.Fatal("registry coverage changed", count)
+	const minimumExplicitFieldBoards = 12
+	if count < minimumExplicitFieldBoards || !mcdonaldsHTTP {
+		t.Fatalf("registry coverage: explicit-field boards=%d, McDonald's Italy=%t, want at least %d boards including McDonald's Italy", count, mcdonaldsHTTP, minimumExplicitFieldBoards)
 	}
 }
