@@ -29,6 +29,7 @@ from pathlib import Path
 ROLE = "justup_feed_readonly"
 OWNER = "justup_feed_cutoff_owner"
 VIEW = "justup_feed.uploaded_description"
+ARCHIVE_POSTING_VIEW = "public.job_posting_with_inactive_payload"
 INGRESS_PENDING = (
     Path("/var/lib/jobseek-ingress/pending"),
     Path("/var/lib/jobseek-ingress/postgresql/pending"),
@@ -73,6 +74,11 @@ CORE_COLUMNS = {
         "seniority_id",
     },
 }
+ARCHIVE_POSTING_COLUMNS = CORE_COLUMNS["job_posting"]
+ARCHIVE_POSTING_GRANT_SQL = (
+    f"GRANT SELECT ({', '.join(sorted(ARCHIVE_POSTING_COLUMNS))}) "
+    f"ON TABLE {ARCHIVE_POSTING_VIEW} TO {ROLE};"
+)
 TAXONOMY_COLUMNS = {
     "location_name": {"location_id", "name", "is_display", "locale"},
     "location": {"id", "type"},
@@ -772,6 +778,10 @@ AUDIT_SQL = f"""SELECT json_build_object(
     'schemaCreate', has_schema_privilege(r.rolname, 'public', 'CREATE'),
     'scramPassword', (SELECT a.rolpassword LIKE 'SCRAM-SHA-256$%'
         FROM pg_authid AS a WHERE a.oid = r.oid),
+    'archiveProjectionPresent', EXISTS (
+        SELECT 1 FROM pg_class WHERE oid = to_regclass('{ARCHIVE_POSTING_VIEW}')
+          AND relkind = 'v'
+    ),
     'taxonomyCount', num_nonnulls(
         to_regclass('public.location_name'), to_regclass('public.location'),
         to_regclass('public.occupation_name'), to_regclass('public.seniority_name')
@@ -933,7 +943,17 @@ def validate_audit(value: object, boundary: object, *, login: bool = True) -> di
         raise RoleError("Taxonomy display schema is partial.")
     if any(value.get(key) != item for key, item in expected.items()):
         raise RoleError("Feed role has unexpected attributes or privileges.")
-    if set(value.get("readableColumns") or []) != expected_column_names:
+    archive_present = value.get("archiveProjectionPresent", False)
+    if type(archive_present) is not bool:
+        raise RoleError("Feed role archive projection is unknown.")
+    readable_columns = set(value.get("readableColumns") or [])
+    archive_columns = {f"{ARCHIVE_POSTING_VIEW}.{column}" for column in ARCHIVE_POSTING_COLUMNS}
+    archive_granted = bool(readable_columns & archive_columns)
+    if archive_granted:
+        if not archive_present:
+            raise RoleError("Feed role archive projection is invalid.")
+        expected_column_names |= archive_columns
+    if readable_columns != expected_column_names:
         raise RoleError("Feed role has unexpected readable columns.")
     callable_routines = value.get("callableRoutines")
     if not isinstance(callable_routines, list):
@@ -1015,6 +1035,8 @@ def validate_audit(value: object, boundary: object, *, login: bool = True) -> di
         "taxonomyTables": value["taxonomyCount"],
         "readableColumns": sorted(expected_column_names),
         "uploadedDescriptionView": VIEW,
+        "archiveProjectionPresent": archive_present,
+        "archiveProjectionGranted": archive_granted,
         "callableRoutineCount": len(callable_routines),
     }
 
@@ -1048,6 +1070,19 @@ COMMIT;
 """
 
 
+def install_archive_projection(
+    audited: tuple[dict[str, object], str, str], *, login: bool
+) -> tuple[dict[str, object], str, str]:
+    result = audited[0]
+    if not result["archiveProjectionPresent"] or result["archiveProjectionGranted"]:
+        return audited
+    psql(ARCHIVE_POSTING_GRANT_SQL)
+    refreshed = audit(login=login)
+    if not refreshed[0]["archiveProjectionGranted"]:
+        raise RoleError("Feed role archive projection grant did not take effect.")
+    return refreshed
+
+
 def install(password_file: Path) -> dict[str, object]:
     password = read_password(password_file)
     state = psql(f"SELECT rolcanlogin FROM pg_roles WHERE rolname = '{ROLE}';")
@@ -1055,23 +1090,24 @@ def install(password_file: Path) -> dict[str, object]:
         raise RoleError("Feed role state is invalid.")
     if state == "t":
         try:
-            result = audit()[0]
+            audited = audit()
             verifier = psql(f"SELECT rolpassword FROM pg_authid WHERE rolname = '{ROLE}';")
             if not password_matches_scram(password, verifier):
                 raise RoleError("Protected feed credential does not match the login.")
-            return result
+            return install_archive_projection(audited, login=True)[0]
         except RoleError:
             psql(f"ALTER ROLE {ROLE} NOLOGIN;")
             raise
     if state == "":
         assert_backup_restore_fresh()
         psql(install_sql(password))
-    _result, role_raw, boundary_raw = audit(login=False)
+    audited = audit(login=False)
     verifier = psql(f"SELECT rolpassword FROM pg_authid WHERE rolname = '{ROLE}';")
     if not password_matches_scram(password, verifier):
         raise RoleError("Protected feed credential does not match the staged login.")
     try:
         assert_backup_restore_fresh()
+        _result, role_raw, boundary_raw = install_archive_projection(audited, login=False)
         psql(activate_sql(role_raw, boundary_raw))
         return audit()[0]
     except RoleError:

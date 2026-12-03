@@ -95,7 +95,7 @@ SELECT jp.id::text AS id, jp.company_id::text AS company_id,
 {taxonomy_columns}
        d.locale AS body_locale, d.hash AS body_hash,
        d.body_bytes, d.html AS body_html
-FROM public.job_posting AS jp
+FROM {posting_relation} AS jp
 LEFT JOIN public.company AS c ON c.id = jp.company_id
 LEFT JOIN LATERAL (
     SELECT locale, hash, octet_length(html) AS body_bytes,
@@ -107,8 +107,12 @@ LEFT JOIN LATERAL (
 ) AS d ON true
 """
 
-BASE_SELECT = BASE_SELECT_TEMPLATE.format(taxonomy_columns=TAXONOMY_COLUMNS)
-BASE_SELECT_NO_TAXONOMY = BASE_SELECT_TEMPLATE.format(taxonomy_columns=NO_TAXONOMY_COLUMNS)
+BASE_SELECT = BASE_SELECT_TEMPLATE.format(
+    posting_relation="public.job_posting", taxonomy_columns=TAXONOMY_COLUMNS
+)
+BASE_SELECT_NO_TAXONOMY = BASE_SELECT_TEMPLATE.format(
+    posting_relation="public.job_posting", taxonomy_columns=NO_TAXONOMY_COLUMNS
+)
 
 SNAPSHOT_FILTER = """
 WHERE jp.is_active IS TRUE AND jp.first_seen_at >= $1::timestamptz
@@ -128,6 +132,20 @@ ORDER BY jp.updated_at, jp.id LIMIT $5::int
 """
 CHANGES_SQL = BASE_SELECT + CHANGES_FILTER
 CHANGES_SQL_NO_TAXONOMY = BASE_SELECT_NO_TAXONOMY + CHANGES_FILTER
+ARCHIVE_POSTING_RELATION = "public.job_posting_with_inactive_payload"
+ARCHIVE_POSTING_VIEW_SQL = f"SELECT to_regclass('{ARCHIVE_POSTING_RELATION}') IS NOT NULL"
+ARCHIVE_CHANGES_SQL = (
+    BASE_SELECT_TEMPLATE.format(
+        posting_relation=ARCHIVE_POSTING_RELATION, taxonomy_columns=TAXONOMY_COLUMNS
+    )
+    + CHANGES_FILTER
+)
+ARCHIVE_CHANGES_SQL_NO_TAXONOMY = (
+    BASE_SELECT_TEMPLATE.format(
+        posting_relation=ARCHIVE_POSTING_RELATION, taxonomy_columns=NO_TAXONOMY_COLUMNS
+    )
+    + CHANGES_FILTER
+)
 
 SOURCE_COUNT_SQL = """SELECT count(*) FROM public.job_posting AS jp
 WHERE jp.is_active IS TRUE AND jp.first_seen_at >= $1::timestamptz
@@ -667,7 +685,6 @@ async def build_batch(
         if type(taxonomy_table_count) is not int or taxonomy_table_count not in (0, 4):
             raise FeedError("Taxonomy display schema is partially present or unknown.")
         snapshot_sql = SNAPSHOT_SQL if taxonomy_table_count == 4 else SNAPSHOT_SQL_NO_TAXONOMY
-        changes_sql = CHANGES_SQL if taxonomy_table_count == 4 else CHANGES_SQL_NO_TAXONOMY
         source_row_count = await conn.fetchval(
             SOURCE_COUNT_SQL, cutoff - timedelta(days=14), cutoff, companies
         )
@@ -699,6 +716,19 @@ async def build_batch(
                     break
             last = cursor(cutoff)
         else:
+            # Once the typed projection exists, a missing grant must fail the
+            # batch before its cursor moves. Older schemas still use the hot table.
+            archive_view_exists = await conn.fetchval(ARCHIVE_POSTING_VIEW_SQL)
+            if type(archive_view_exists) is not bool:
+                raise FeedError("Inactive posting projection is unknown.")
+            if archive_view_exists:
+                changes_sql = (
+                    ARCHIVE_CHANGES_SQL
+                    if taxonomy_table_count == 4
+                    else ARCHIVE_CHANGES_SQL_NO_TAXONOMY
+                )
+            else:
+                changes_sql = CHANGES_SQL if taxonomy_table_count == 4 else CHANGES_SQL_NO_TAXONOMY
             validated = validate_cursor(previous)
             after_time = parse_stamp(validated["updatedAt"])
             rows = await conn.fetch(
