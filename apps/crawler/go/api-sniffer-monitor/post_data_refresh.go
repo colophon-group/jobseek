@@ -138,8 +138,11 @@ func setOrderedFormParam(body, param string, value any) (string, error) {
 	if len(parts) > 1024 {
 		return "", ErrOptions
 	}
-	result := []string{}
-	found := false
+	type formField struct {
+		name, value string
+	}
+	fields := make([]formField, 0, len(parts))
+	literal := false
 	for _, part := range parts {
 		if part == "" {
 			continue
@@ -153,11 +156,29 @@ func setOrderedFormParam(body, param string, value any) (string, error) {
 		if err != nil {
 			return "", ErrOptions
 		}
-		if name == param {
-			old = fmt.Sprint(value)
+		literal = literal || name == param
+		fields = append(fields, formField{name: name, value: old})
+	}
+	fieldName, path, nested := strings.Cut(param, ".")
+	result := make([]string, 0, len(fields))
+	found := false
+	for _, field := range fields {
+		switch {
+		case field.name == param:
+			field.value = fmt.Sprint(value)
+			found = true
+		case !literal && nested && field.name == fieldName:
+			d, err := Decode([]byte(field.value))
+			if err != nil {
+				return "", ErrOptions
+			}
+			field.value, err = setJSONBodyParam(d, path, value)
+			if err != nil {
+				return "", err
+			}
 			found = true
 		}
-		result = append(result, url.QueryEscape(name)+"="+url.QueryEscape(old))
+		result = append(result, url.QueryEscape(field.name)+"="+url.QueryEscape(field.value))
 	}
 	if !found {
 		return "", ErrOptions
