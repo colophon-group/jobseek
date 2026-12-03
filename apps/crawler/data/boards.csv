@@ -7132,6 +7132,7 @@ stellantis,stellantis-psa-legacy,https://careers.stellantis.com/job-search-resul
 stellantis,stellantis-uk-retail,https://www.stellantis-careers.co.uk/jobs/,sitemap,"{""url"": ""https://www.stellantis-careers.co.uk/sitemap.xml""}",json-ld,
 stellantis,stellantis-workday,https://stellantis.wd3.myworkdayjobs.com/External_Career_Site_ID01,workday,,workday,
 stellar,stellar-ashby,https://jobs.ashbyhq.com/stellar,ashby,"{""token"": ""stellar""}",skip,
+stepstone-group,stepstone-group-careers,https://job-boards.greenhouse.io/stepstone,greenhouse,"{""token"": ""stepstone""}",skip,
 sterlington-pllc,sterlington-pllc-greenhouse,https://job-boards.greenhouse.io/sterlingtonpllc,greenhouse,"{""token"": ""sterlingtonpllc""}",skip,
 stitch-fix,stitch-fix-greenhouse,https://job-boards.greenhouse.io/stitchfix,greenhouse,"{""token"": ""stitchfix""}",skip,
 stmicroelectronics,stmicroelectronics-careers,https://stmicroelectronics.eightfold.ai/careers,eightfold,,eightfold,
