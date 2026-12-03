@@ -424,14 +424,30 @@ def backup_operation_lock(path: Path = BACKUP_LOCK, *, uid: int = 0):
 
 
 def run_restore_drill(
-    drill_path: Path, label: str, lock_fd: int, *, archive_bytes: int | None = None
+    drill_path: Path,
+    label: str,
+    lock_fd: int,
+    *,
+    archive_bytes: int | None = None,
+    compressed_scratch: bool = False,
 ) -> None:
     """Stop the whole drill process group gracefully on timeout or interruption."""
 
     arguments = ["/bin/bash", str(drill_path)]
+    if compressed_scratch:
+        arguments.append("--compressed-scratch")
     if archive_bytes is not None:
         arguments.extend(("--tablespace-restore", str(archive_bytes)))
     arguments.extend(("--backup-consistency", label))
+    environment = {
+        "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+        "LANG": "C",
+        "TZ": "UTC",
+        "HOME": "/nonexistent",
+        "JOBSEEK_POSTGRES_RESTORE_KEEP_FAILED": "false",
+    }
+    if compressed_scratch:
+        environment["JOBSEEK_POSTGRES_RESTORE_LOCK_FD"] = str(lock_fd)
     process: subprocess.Popen[bytes] | None = None
     interruption_requested = False
 
@@ -461,13 +477,7 @@ def run_restore_drill(
                 pass_fds=(lock_fd,),
                 # The reviewed drill defaults are part of capacity admission;
                 # never inherit alternate scratch, image or config paths.
-                env={
-                    "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
-                    "LANG": "C",
-                    "TZ": "UTC",
-                    "HOME": "/nonexistent",
-                    "JOBSEEK_POSTGRES_RESTORE_KEEP_FAILED": "false",
-                },
+                env=environment,
             )
             if interruption_requested:
                 raise RoleError("PostgreSQL restore drill was interrupted.")
@@ -506,6 +516,7 @@ def attest_restore(
     restore_path: Path = RESTORE_STATUS,
     lock_path: Path = BACKUP_LOCK,
     uid: int = 0,
+    compressed_scratch: bool = False,
 ) -> dict[str, object]:
     """Run the exact staged isolated drill and bind success to the latest backup."""
     with backup_operation_lock(lock_path, uid=uid) as lock_fd:
@@ -543,7 +554,12 @@ def attest_restore(
         ):
             raise RoleError("PostgreSQL restore drill digest does not match staged source.")
         archive_bytes = archive_restore_size(backup_evidence)
-        if archive_bytes is None:
+        if compressed_scratch:
+            run_restore_drill(
+                drill_path, first_label, lock_fd,
+                archive_bytes=archive_bytes, compressed_scratch=True,
+            )
+        elif archive_bytes is None:
             run_restore_drill(drill_path, first_label, lock_fd)
         else:
             run_restore_drill(drill_path, first_label, lock_fd, archive_bytes=archive_bytes)
@@ -1151,7 +1167,10 @@ def main() -> int:
     parser.add_argument("--restore-drill-sha256")
     parser.add_argument("--drill-path", type=Path)
     parser.add_argument("--drill-sha256")
+    parser.add_argument("--compressed-scratch", action="store_true")
     args = parser.parse_args()
+    if args.compressed_scratch and args.action != "attest-restore":
+        parser.error("--compressed-scratch is only valid with attest-restore")
     if os.geteuid() != 0:
         raise RoleError("This command requires the protected root operator.")
     if args.action == "verify-stage":
@@ -1180,7 +1199,11 @@ def main() -> int:
     if args.action == "attest-restore":
         if args.password_file is not None or args.drill_path is None or args.drill_sha256 is None:
             raise RoleError("Restore attestation needs only the staged drill and its digest.")
-        result = attest_restore(drill_path=args.drill_path, drill_sha256=args.drill_sha256)
+        result = attest_restore(
+            drill_path=args.drill_path,
+            drill_sha256=args.drill_sha256,
+            compressed_scratch=args.compressed_scratch,
+        )
         print(json.dumps(result, separators=(",", ":"), sort_keys=True))
         return 0
     if args.drill_path is not None or args.drill_sha256 is not None:

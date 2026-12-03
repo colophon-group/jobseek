@@ -17,6 +17,11 @@ on:
         description: Measured minimum free bytes required for the PostgreSQL cold mount
         required: false
         type: string
+      feed_restore_compressed_scratch:
+        description: Use the bounded compressed scratch profile for feed-role restore proof
+        required: false
+        default: false
+        type: boolean
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -62,6 +67,7 @@ jobs:
             scripts/manage-hetzner-ingress.py \
             deploy/networking/justup-feed-readonly-role.py
           python3 -m unittest discover -s scripts -p 'test_ingress_stage_order.py'
+          python3 -m unittest discover -s scripts -p 'test_postgresql_restore_headroom.py'
           cd apps/crawler
           uv run --frozen pytest \
             tests/test_ingress_baseline.py \
@@ -570,12 +576,14 @@ jobs:
           SSH_PRIVATE_KEY: ${{ secrets.HETZNER_SSH_KEY }}
           TARGET_HOST: ${{ secrets.HETZNER_POSTGRES_HOST }}
           SSH_KNOWN_HOSTS: ${{ secrets.HETZNER_BACKUP_KNOWN_HOSTS }}
+          FEED_RESTORE_COMPRESSED_SCRATCH: ${{ inputs.feed_restore_compressed_scratch }}
         run: >-
           bash deploy/networking/run-remote.sh
           install-feed-role
           postgresql
           "${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}"
           "$JOBSEEK_CRAWLER_PRIVATE_IP"
+          "$FEED_RESTORE_COMPRESSED_SCRATCH"
       - name: Audit the installed feed role before an operator export
         if: ${{ inputs.action == 'audit-feed-role' }}
         env:

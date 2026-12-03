@@ -283,6 +283,34 @@ exit 0
             })
             self.assertEqual(kwargs["pass_fds"], (9,))
 
+    def test_compressed_role_drill_forwards_only_lock_and_fixed_flags(self):
+        path = ROOT / "deploy/networking/justup-feed-readonly-role.py"
+        spec = importlib.util.spec_from_file_location("compressed_restore_contract", path)
+        module = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {spec.name: module}):
+            spec.loader.exec_module(module)
+        child = Mock()
+        child.wait.return_value = 0
+        with (
+            patch.dict(os.environ, {"JOBSEEK_POSTGRES_RESTORE_DRILL_DIR": "/unexpected-scratch"}),
+            patch.object(module.subprocess, "Popen", return_value=child) as popen,
+        ):
+            module.run_restore_drill(
+                Path("/reviewed/drill"), "exact-label", 9,
+                archive_bytes=61817360384, compressed_scratch=True,
+            )
+        self.assertEqual(
+            popen.call_args.args[0],
+            (
+                "/bin/bash", "/reviewed/drill", "--compressed-scratch",
+                "--tablespace-restore", "61817360384", "--backup-consistency", "exact-label",
+            ),
+        )
+        self.assertEqual(popen.call_args.kwargs["pass_fds"], (9,))
+        self.assertEqual(popen.call_args.kwargs["env"]["JOBSEEK_POSTGRES_RESTORE_LOCK_FD"], "9")
+        self.assertNotIn("JOBSEEK_POSTGRES_RESTORE_DRILL_DIR", popen.call_args.kwargs["env"])
+        child.wait.assert_called_with(timeout=4 * 60 * 60)
+
     def test_role_drill_keeps_shutdown_signals_deliverable_in_children(self):
         path = ROOT / "deploy/networking/justup-feed-readonly-role.py"
         spec = importlib.util.spec_from_file_location("restore_signal_contract", path)
@@ -300,6 +328,94 @@ exit 0
         )
         with self.available.open() as lock:
             module.run_restore_drill(drill, "exact-label", lock.fileno())
+
+
+class CompressedRestoreTests(unittest.TestCase):
+    def setUp(self):
+        source = DRILL.read_text().split("<<'COMPRESSED_RESTORE'\n", 1)[1]
+        source = source.split("\ntry:\n    restore_compressed(sys.argv", 1)[0]
+        source = source.replace("metadata.st_uid == 0", f"metadata.st_uid == {os.getuid()}")
+        self.namespace = {}
+        exec(compile(source, str(DRILL), "exec"), self.namespace)
+        parent = tempfile.TemporaryDirectory()
+        self.addCleanup(parent.cleanup)
+        self.root = Path(parent.name).resolve()
+        self.namespace["ROOT"] = self.root
+        self.namespace["root_free"] = lambda: 60 * 2**30
+        self.namespace["memory_free"] = lambda: 6 * 2**30
+        self.namespace["protected_backup_lock"] = lambda: 9
+
+    def test_known_mount_is_checked_and_removed_before_receipt_can_succeed(self):
+        for remain_attached in (False, True):
+            with self.subTest(remain_attached=remain_attached):
+                events = []
+                child = Mock()
+                child.poll.return_value = 0
+                child.returncode = 0
+                loop = "/dev/loop17"
+                mounted = False
+
+                def fake_run(command, *args, check=True):
+                    nonlocal mounted
+                    path = Path(command)
+                    events.append((path.name, *args))
+                    if path.name == "losetup" and args[0] == "--find":
+                        return loop
+                    if path.name == "mount":
+                        mounted = True
+                    if path.name == "findmnt":
+                        return loop if mounted else ""
+                    if path.name == "umount":
+                        (Path(args[0]) / "restore-drills").rmdir()
+                        mounted = False
+                    if path.name == "losetup" and args[0] == "--list":
+                        return loop if remain_attached else ""
+                    return ""
+
+                self.namespace["run"] = fake_run
+                with (
+                    patch("os.geteuid", return_value=0),
+                    patch("os.cpu_count", return_value=4),
+                    patch("os.umask"),
+                    patch("signal.signal"),
+                    patch("time.sleep"),
+                    patch("subprocess.Popen", return_value=child) as popen,
+                ):
+                    args = ["/reviewed/drill", "--tablespace-restore", "61817360384", "exact-label"]
+                    if remain_attached:
+                        with self.assertRaisesRegex(RuntimeError, "still attached"):
+                            self.namespace["restore_compressed"](args)
+                        retained = list(self.root.glob("*/scratch.btrfs"))
+                        self.assertEqual(len(retained), 1)
+                    else:
+                        self.namespace["restore_compressed"](args)
+                        self.assertEqual(list(self.root.iterdir()), [])
+                    self.assertEqual(popen.call_args.args[0][-len(args):], args)
+                    env = popen.call_args.kwargs["env"]
+                    self.assertEqual(popen.call_args.kwargs["pass_fds"], (9,))
+                    self.assertEqual(env["JOBSEEK_POSTGRES_RESTORE_PHYSICAL_DIR"], str(self.root))
+                    self.assertEqual(env["JOBSEEK_POSTGRES_RESTORE_LIMIT_CPU"], "true")
+                    detach = events.index(("losetup", "-d", loop))
+                    self.assertEqual(events[detach + 1][0:2], ("losetup", "--list"))
+
+    def test_physical_pressure_interrupts_even_when_virtual_space_is_large(self):
+        self.namespace["root_free"] = lambda: 11 * 2**30
+        child = Mock()
+        child.poll.return_value = None
+        with self.assertRaisesRegex(RuntimeError, "physical root reserve"):
+            self.namespace["wait_for_restore"](child)
+        child.poll.return_value = 0
+        child.returncode = 0
+        with self.assertRaisesRegex(RuntimeError, "physical root reserve"):
+            self.namespace["wait_for_restore"](child)
+
+    def test_prolonged_memory_pressure_interrupts_restore(self):
+        self.namespace["memory_free"] = lambda: 800 * 2**20
+        child = Mock()
+        child.poll.return_value = None
+        with patch("time.monotonic", side_effect=[0, 1, 6, 11]), patch("time.sleep"):
+            with self.assertRaisesRegex(RuntimeError, "host memory reserve"):
+                self.namespace["wait_for_restore"](child)
 
 if __name__ == "__main__":
     unittest.main()

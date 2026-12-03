@@ -580,7 +580,10 @@ def test_install_rechecks_backup_gate_before_activation(monkeypatch) -> None:
     assert "activate" not in calls
 
 
-def test_attest_restore_binds_real_drill_to_current_backup(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("compressed_scratch", [False, True])
+def test_attest_restore_binds_real_drill_to_current_backup(
+    tmp_path: Path, monkeypatch, compressed_scratch: bool
+) -> None:
     now = 2_000_000_000
     backup, restore = backup_restore_status(tmp_path, now)
     drill = tmp_path / "restore-drill"
@@ -588,8 +591,8 @@ def test_attest_restore_binds_real_drill_to_current_backup(tmp_path: Path, monke
     drill.chmod(0o600)
     observed: list[object] = []
 
-    def run(path: Path, label: str, lock_fd: int) -> None:
-        observed.append((path, label))
+    def run(path: Path, label: str, lock_fd: int, **kwargs) -> None:
+        observed.append((path, label, kwargs))
         assert os.fstat(lock_fd).st_ino > 0
         assert json.loads(restore.read_text(encoding="utf-8"))["success"] is False
 
@@ -602,8 +605,12 @@ def test_attest_restore_binds_real_drill_to_current_backup(tmp_path: Path, monke
         drill_sha256=hashlib.sha256(drill.read_bytes()).hexdigest(),
         lock_path=tmp_path / "backup.lock",
         uid=os.getuid(),
+        compressed_scratch=compressed_scratch,
     )
-    assert observed == [(drill, "20261102-010000F")]
+    expected_options = (
+        {"archive_bytes": None, "compressed_scratch": True} if compressed_scratch else {}
+    )
+    assert observed == [(drill, "20261102-010000F", expected_options)]
     assert result["success"] is True
     assert result["backup_last_success_unix"] == now - 90
     assert result["backup_label"] == "20261102-010000F"

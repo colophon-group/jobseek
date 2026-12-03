@@ -192,9 +192,11 @@ REMOTE_FEED_AUDIT
 fi
 
 if [[ "$MODE" == install-feed-role ]]; then
-  [[ "$ROLE" == postgresql && $# -eq 4 ]]
+  [[ "$ROLE" == postgresql && ( $# -eq 4 || $# -eq 5 ) ]] || exit 2
   stage_id="$3"
   crawler_private_ip="$4"
+  compressed_scratch="${5:-false}"
+  [[ "$compressed_scratch" == true || "$compressed_scratch" == false ]] || exit 2
   [[ "$stage_id" =~ ^[0-9a-f]{40}-[0-9]+-[0-9]+$ ]]
   require_private_ipv4 "$crawler_private_ip"
   installer=deploy/networking/justup-feed-readonly-role.py
@@ -238,7 +240,7 @@ REMOTE_FEED_PREPARE
       "set -e; umask 077; tar --extract --file - --directory '$stage' --no-same-owner --no-same-permissions --keep-old-files; chmod 0600 '$stage/$installer' '$stage/$conformance' '$stage/$drill'"
 
   remote 5h \
-    "bash -s -- '$stage_id' '$crawler_private_ip' '$installer_sha' '$conformance_sha' '$drill_sha'" \
+    "bash -s -- '$stage_id' '$crawler_private_ip' '$installer_sha' '$conformance_sha' '$drill_sha' '$compressed_scratch'" \
     <<'REMOTE_FEED_ATTEST'
 set -euo pipefail
 stage_id="$1"
@@ -246,6 +248,12 @@ crawler_private_ip="$2"
 installer_sha="$3"
 conformance_sha="$4"
 drill_sha="$5"
+compressed=()
+case "$6" in
+  true) compressed=(--compressed-scratch) ;;
+  false) ;;
+  *) exit 2 ;;
+esac
 [[ "$stage_id" =~ ^[0-9a-f]{40}-[0-9]+-[0-9]+$ ]]
 [[ "$crawler_private_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
 [[ "$installer_sha" =~ ^[0-9a-f]{64}$ && "$conformance_sha" =~ ^[0-9a-f]{64}$ ]]
@@ -267,7 +275,7 @@ python3 "$conformance" --role postgresql \
 install -o root -g root -m 0700 "$installer" /usr/local/sbin/jobseek-justup-feed-role
 [[ "$(sha256sum /usr/local/sbin/jobseek-justup-feed-role | awk '{print $1}')" == "$installer_sha" ]]
 python3 /usr/local/sbin/jobseek-justup-feed-role attest-restore \
-  --drill-path "$drill" --drill-sha256 "$drill_sha"
+  --drill-path "$drill" --drill-sha256 "$drill_sha" ${compressed[@]+"${compressed[@]}"}
 REMOTE_FEED_ATTEST
 
   # The isolated restore can take hours. A moving main ref cannot authorize DDL.

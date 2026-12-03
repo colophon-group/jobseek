@@ -3,6 +3,188 @@
 # disposable, network-isolated PostgreSQL container and check every relation.
 set -euo pipefail
 
+# Compress the isolated restore on the existing root filesystem. The protected
+# feed verifier exposes this profile by flag and keeps the restore receipt path.
+if [[ "${1:-}" == --compressed-scratch ]]; then
+  shift
+  exec python3 - "${BASH_SOURCE[0]}" "$@" <<'COMPRESSED_RESTORE'
+from contextlib import suppress
+from pathlib import Path
+import fcntl
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+GIB = 2**30
+ROOT = Path("/var/lib/jobseek-backup/postgresql")
+HOST_FLOOR = 12 * GIB
+MEMORY_FLOOR = 900 * 2**20
+RESTORE_TIMEOUT_SECONDS = 4 * 60 * 60
+
+
+def run(*arguments, check=True):
+    result = subprocess.run(
+        arguments, check=check, capture_output=True, text=True, timeout=30,
+    )
+    return result.stdout.strip()
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def root_free():
+    return shutil.disk_usage(ROOT).free
+
+
+def memory_free():
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) * 1024
+    raise RuntimeError("Available memory could not be measured")
+
+
+def interrupt(_number, _frame):
+    raise InterruptedError("Compressed restore was interrupted")
+
+
+def stop(child):
+    if child is not None and child.poll() is None:
+        with suppress(ProcessLookupError):
+            child.terminate()
+        try:
+            child.wait(timeout=75)
+        except subprocess.TimeoutExpired:
+            with suppress(ProcessLookupError):
+                child.kill()
+            child.wait(timeout=15)
+
+
+def wait_for_restore(child):
+    started = time.monotonic()
+    memory_pressure_at = None
+    while child.poll() is None:
+        now = time.monotonic()
+        require(root_free() >= HOST_FLOOR, "Compressed restore reached the physical root reserve")
+        require(now - started < RESTORE_TIMEOUT_SECONDS, "Compressed restore reached its time bound")
+        if memory_free() >= MEMORY_FLOOR:
+            memory_pressure_at = None
+        elif memory_pressure_at is None:
+            memory_pressure_at = now
+        else:
+            require(now - memory_pressure_at < 10, "Compressed restore reached the host memory reserve")
+        time.sleep(1)
+    require(child.returncode == 0, "The isolated PostgreSQL restore failed")
+    require(root_free() >= HOST_FLOOR, "Compressed restore reached the physical root reserve")
+
+
+def protected_backup_lock():
+    descriptor = os.environ.get("JOBSEEK_POSTGRES_RESTORE_LOCK_FD", "")
+    require(re.fullmatch(r"[0-9]{1,8}", descriptor), "Missing inherited PostgreSQL backup lock")
+    fd = int(descriptor)
+    held = os.fstat(fd)
+    fixed = Path("/run/jobseek-data-backup-postgresql.lock").lstat()
+    require(
+        stat.S_ISREG(held.st_mode) and held.st_uid == 0 and held.st_nlink == 1
+        and not held.st_mode & 0o022
+        and (held.st_dev, held.st_ino) == (fixed.st_dev, fixed.st_ino),
+        "The inherited PostgreSQL backup lock is not protected",
+    )
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd
+
+
+def restore_compressed(arguments):
+    require(os.geteuid() == 0, "Compressed restore requires the existing root operator")
+    lock_fd = protected_backup_lock()
+    metadata = ROOT.stat()
+    require(
+        ROOT.resolve(strict=True) == ROOT and stat.S_ISDIR(metadata.st_mode)
+        and metadata.st_uid == 0 and not metadata.st_mode & 0o022
+        and metadata.st_dev == Path("/").stat().st_dev,
+        "The compressed restore parent is not protected on the root filesystem",
+    )
+    require(root_free() > 48 * GIB, "Insufficient physical root space for compressed restore")
+    require(memory_free() >= 5 * GIB and (os.cpu_count() or 0) >= 4, "Insufficient host capacity for compressed restore")
+    os.umask(0o077)
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, interrupt)
+    work = Path(tempfile.mkdtemp(prefix="compressed-restore-", dir=ROOT))
+    backing = work / "scratch.btrfs"
+    mountpoint = work / "volume"
+    loop = None
+    child = None
+    try:
+        mountpoint.mkdir(mode=0o700)
+        with backing.open("xb") as stream:
+            stream.truncate(96 * GIB)
+            os.fsync(stream.fileno())
+        require(backing.stat().st_blocks * 512 <= 2**20, "Compressed restore backing is not sparse")
+        run("/usr/sbin/mkfs.btrfs", "-q", "--nodiscard", "-m", "single", "-d", "single", str(backing))
+        candidate = run("/usr/sbin/losetup", "--find", "--show", str(backing))
+        require(re.fullmatch(r"/dev/loop[0-9]+", candidate), "Invalid compressed restore loop device")
+        loop = candidate
+        run("/usr/bin/mount", "-t", "btrfs", "-o", "nosuid,nodev,noexec,compress-force=zstd:1", loop, str(mountpoint))
+        require(
+            run("/usr/bin/findmnt", "-nro", "SOURCE", "--mountpoint", str(mountpoint)) == loop,
+            "Compressed restore root does not match its loop device",
+        )
+        scratch = mountpoint / "restore-drills"
+        scratch.mkdir(mode=0o700)
+        child = subprocess.Popen(
+            ["/usr/bin/nice", "-n", "10", "/usr/bin/ionice", "-c", "2", "-n", "7", "/bin/bash", *arguments],
+            pass_fds=(lock_fd,),
+            env={
+                **os.environ,
+                "JOBSEEK_POSTGRES_RESTORE_DRILL_DIR": str(scratch),
+                "JOBSEEK_POSTGRES_RESTORE_PHYSICAL_DIR": str(ROOT),
+                "JOBSEEK_POSTGRES_RESTORE_KEEP_FAILED": "false",
+                "JOBSEEK_POSTGRES_RESTORE_LIMIT_CPU": "true",
+            },
+        )
+        wait_for_restore(child)
+    finally:
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(signum, signal.SIG_IGN)
+        stop(child)
+        mounted = run("/usr/bin/findmnt", "-nro", "SOURCE", "--mountpoint", str(mountpoint), check=False)
+        if mounted:
+            require(mounted == loop, "Compressed restore mount changed during cleanup")
+            run("/usr/bin/umount", str(mountpoint))
+        require(not os.path.ismount(mountpoint), "Compressed restore mount remains after cleanup")
+        if loop is not None:
+            run("/usr/sbin/losetup", "-d", loop)
+        if backing.exists():
+            for _ in range(10):
+                if not run(
+                    "/usr/sbin/losetup", "--list", "--noheadings", "--output", "NAME",
+                    "--associated", str(backing),
+                ):
+                    break
+                time.sleep(0.5)
+            else:
+                raise RuntimeError("Compressed restore backing is still attached")
+            backing.unlink()
+        with suppress(FileNotFoundError):
+            mountpoint.rmdir()
+        work.rmdir()
+
+
+try:
+    restore_compressed(sys.argv[1:])
+except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+    print(f"Compressed restore stopped: {error}", file=sys.stderr)
+    raise SystemExit(1) from None
+COMPRESSED_RESTORE
+fi
+
 restore_args=(--stanza=jobseek --pg1-path=/restore)
 cold_size=""
 cold_bind=()
@@ -49,6 +231,10 @@ REPOSITORY_DIR="${JOBSEEK_POSTGRES_BACKUP_REPOSITORY:-/mnt/jobseek-postgresql-ba
 BASE_DIR="${JOBSEEK_POSTGRES_RESTORE_DRILL_DIR:-/var/lib/jobseek-backup/postgresql/restore-drills}"
 KEEP_FAILED="${JOBSEEK_POSTGRES_RESTORE_KEEP_FAILED:-false}"
 RESTORE_MEMORY_LIMIT=4g
+cpu_limit=()
+if [[ "${JOBSEEK_POSTGRES_RESTORE_LIMIT_CPU:-false}" == true ]]; then
+  cpu_limit=(--cpus 1.0)
+fi
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)${RANDOM}"
 CONTAINER="jobseek-postgresql-restore-${RUN_ID}"
 RESTORE_CONTAINER="jobseek-postgresql-restore-load-${RUN_ID}"
@@ -212,6 +398,7 @@ docker run --rm \
   --name "$RESTORE_CONTAINER" \
   --network none \
   --memory "$RESTORE_MEMORY_LIMIT" \
+  ${cpu_limit[@]+"${cpu_limit[@]}"} \
   --user 70:70 \
   --volume "$CONFIG_DIR:/etc/jobseek-backup:ro" \
   --volume "$CONFIG_DIR/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro" \
@@ -238,6 +425,7 @@ docker run --detach \
   --name "$CONTAINER" \
   --network none \
   --memory "$RESTORE_MEMORY_LIMIT" \
+  ${cpu_limit[@]+"${cpu_limit[@]}"} \
   --restart no \
   --env PGDATA=/restore \
   --volume "$CONFIG_DIR:/etc/jobseek-backup:ro" \
