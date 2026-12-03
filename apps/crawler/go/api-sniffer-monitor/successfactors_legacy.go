@@ -119,8 +119,8 @@ type legacyDWRNode struct {
 
 var legacyDWRDecl = regexp.MustCompile(`^var\s+(s[0-9]+)=(\{\}|\[\]);`)
 var legacyDWRAssign = regexp.MustCompile(`^(s[0-9]+)(?:\.([A-Za-z_$][A-Za-z0-9_$]*)|\[([0-9]{1,6})\]|\['((?:\\.|[^'\\]){1,256})'\])=(s[0-9]+|"(?:\\.|[^"\\])*"|null|true|false|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?);`)
-var legacyDWRCallback = regexp.MustCompile(`^dwr\.engine\._remoteHandleCallback\('([0-9]+)',\s*'0',\s*(\{(?:payload:s[0-9]+|filters:s[0-9]+,results:s[0-9]+)\})\s*\);`)
-var legacyDWRInitialRoot = regexp.MustCompile(`^\{payload:(s[0-9]+)\}$`)
+var legacyDWRCallback = regexp.MustCompile(`^dwr\.engine\._remoteHandleCallback\('([0-9]+)',\s*'0',\s*(\{(?:payload:s[0-9]+(?:,info:"(?:\\.|[^"\\])*")?|filters:s[0-9]+,results:s[0-9]+)\})\s*\);`)
+var legacyDWRInitialRoot = regexp.MustCompile(`^\{payload:(s[0-9]+)(?:,info:("(?:\\.|[^"\\])*"))?\}$`)
 var legacyDWRSearchRoot = regexp.MustCompile(`^\{filters:(s[0-9]+),results:(s[0-9]+)\}$`)
 
 func ParseSuccessFactorsDWR(body string, batch int, initial bool) (map[string]any, error) {
@@ -259,6 +259,12 @@ func ParseSuccessFactorsDWR(body string, batch int, initial bool) (map[string]an
 		m := legacyDWRInitialRoot.FindStringSubmatch(root)
 		if m == nil || objects[m[1]] == nil {
 			return nil, ErrInventory
+		}
+		if m[2] != "" {
+			var info string
+			if json.Unmarshal([]byte(strings.ReplaceAll(m[2], `\'`, "'")), &info) != nil {
+				return nil, ErrInventory
+			}
 		}
 		v, e := resolve(objects[m[1]], 0)
 		out, ok := v.(map[string]any)
@@ -409,16 +415,18 @@ func ParseSuccessFactorsLegacyJobs(postings any, o SuccessFactorsLegacyOptions, 
 		}
 		values := map[string][]string{}
 		order := []string{}
-		var walk func(any, int)
-		walk = func(v any, depth int) {
+		var walk func(any, int) error
+		walk = func(v any, depth int) error {
 			if depth > 5 {
-				return
+				return nil
 			}
 			if rows, ok := v.([]any); ok {
 				for _, row := range rows {
-					walk(row, depth+1)
+					if err := walk(row, depth+1); err != nil {
+						return err
+					}
 				}
-				return
+				return nil
 			}
 			m := jobStreetMap(v)
 			field, ok := m["fieldId"].(string)
@@ -427,7 +435,20 @@ func ParseSuccessFactorsLegacyJobs(postings any, o SuccessFactorsLegacyOptions, 
 				text, valid = m["shortVal"].(string)
 			}
 			if !ok || !valid || strings.TrimSpace(text) == "" {
-				return
+				return nil
+			}
+			if field == "location_obj" && strings.HasPrefix(strings.TrimSpace(text), "[") {
+				var tuple []json.RawMessage
+				var kind, location string
+				if json.Unmarshal([]byte(text), &tuple) != nil || len(tuple) != 3 ||
+					len(tuple[0]) == 0 || tuple[0][0] != '"' || json.Unmarshal(tuple[0], &kind) != nil ||
+					json.Unmarshal(tuple[2], &location) != nil || strings.TrimSpace(location) == "" {
+					return ErrInventory
+				}
+				if _, err := strconv.ParseInt(string(tuple[1]), 10, 64); err != nil {
+					return ErrInventory
+				}
+				text = location
 			}
 			text = jobStreetClean(text)
 			if _, exists := values[field]; !exists {
@@ -435,12 +456,15 @@ func ParseSuccessFactorsLegacyJobs(postings any, o SuccessFactorsLegacyOptions, 
 			}
 			for _, old := range values[field] {
 				if old == text {
-					return
+					return nil
 				}
 			}
 			values[field] = append(values[field], text)
+			return nil
 		}
-		walk(row["otherValues"], 0)
+		if err := walk(row["otherValues"], 0); err != nil {
+			return nil, err
+		}
 		locations := []string{}
 		seen := map[string]bool{}
 		fields := map[string]any{}
@@ -477,7 +501,11 @@ func ParseSuccessFactorsLegacyJobs(postings any, o SuccessFactorsLegacyOptions, 
 			}
 			job["language"] = strings.ToLower(language)
 		}
-		if date := legacySFDate(dateRaw, locale); date != "" {
+		dateLocale := prefixLocale
+		if dateLocale == "" {
+			dateLocale = locale
+		}
+		if date := legacySFDate(dateRaw, dateLocale); date != "" {
 			job["date_posted"] = date
 		}
 		out = append(out, job)

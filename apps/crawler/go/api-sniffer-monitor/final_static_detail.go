@@ -23,7 +23,7 @@ func init() {
 	}
 }
 
-var paycorLabel = regexp.MustCompile(`(?i)^(?:Position|Location|Job Id|# of Openings):\s*`)
+var paycorLabel = regexp.MustCompile(`(?i)^(?:Position|Location|Job Id|# of Openings|Pay Range):\s*`)
 var recruiterWorkplace = regexp.MustCompile(`(?i)remote|hybrid|on[ -]?site`)
 var veryeastTitle = regexp.MustCompile(`^职位\s*[:：]\s*`)
 var finalHeading = regexp.MustCompile(`^h[1-6]$`)
@@ -82,11 +82,20 @@ func ParsePaycorDetail(source string) (map[string]any, error) {
 	if e != nil {
 		return nil, e
 	}
-	if s := field("#gnewtonJobLocationInfo"); s != "" {
-		out["locations"] = []string{s}
+	var address []string
+	seen := make(map[string]bool)
+	for _, node := range inlineSelectedNodes(tree, "#gnewtonJobLocationInfo") {
+		line := inlineTrim(paycorLabel.ReplaceAllString(finalSeparatedText(node), ""))
+		if line != "" && !seen[line] {
+			seen[line] = true
+			address = append(address, line)
+		}
+	}
+	if len(address) > 0 {
+		out["locations"] = []string{strings.Join(address, ", ")}
 	}
 	md := map[string]any{}
-	for key, selector := range map[string]string{"job_id": "#gnewtonJobID", "openings": "#gnewtonJobOpening"} {
+	for key, selector := range map[string]string{"job_id": "#gnewtonJobID", "openings": "#gnewtonJobOpening", "pay_range": "#gnewtonJobPayRange"} {
 		if s := field(selector); s != "" {
 			md[key] = s
 		}

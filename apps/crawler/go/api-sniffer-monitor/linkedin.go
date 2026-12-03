@@ -21,6 +21,7 @@ type LinkedInOptions struct {
 	CompanySlug, Keywords string
 	NumericURLs           bool
 	ExcludedCountries     map[string]bool
+	locationExclusion     *regexp.Regexp
 }
 type LinkedInListingJob struct {
 	ID, URL, Title, DatePosted, CompanySlug string
@@ -115,7 +116,7 @@ func LinkedInOptionsFromMetadata(board, raw string) (LinkedInOptions, error) {
 	}
 	for k := range md {
 		switch k {
-		case "company_id", "company_ids", "company_slug", "keywords", "canonical_numeric_job_urls", "source_ownership_excluded_country_codes", "scraper_type", "scraper_config", "delist_threshold", "drop_threshold", "blast_radius_floor", "suspect_streak", "recent_discovered_counts", "_monitor_config_fingerprint", "config_fingerprint", "_confirmed_drop_candidate", "_last_discovered_count", "_zero_confirmed", "_zero_confirm_count":
+		case "company_id", "company_ids", "company_slug", "keywords", "canonical_numeric_job_urls", "source_ownership_excluded_country_codes", "job_filter", "scraper_type", "scraper_config", "delist_threshold", "drop_threshold", "blast_radius_floor", "suspect_streak", "recent_discovered_counts", "_monitor_config_fingerprint", "config_fingerprint", "_confirmed_drop_candidate", "_last_discovered_count", "_zero_confirmed", "_zero_confirm_count":
 		default:
 			return o, ErrOptions
 		}
@@ -188,6 +189,20 @@ func LinkedInOptionsFromMetadata(board, raw string) (LinkedInOptions, error) {
 				return o, ErrOptions
 			}
 			o.ExcludedCountries[s] = true
+		}
+	}
+	if raw := md["job_filter"]; raw != nil {
+		filter, ok := raw.(map[string]any)
+		if !ok || len(filter) != 2 || len(o.ExcludedCountries) != 0 || filter["field"] != "locations" {
+			return o, ErrOptions
+		}
+		exclude, ok := filter["exclude"].(string)
+		if !ok || exclude == "" || len(exclude) > 2048 {
+			return o, ErrOptions
+		}
+		o.locationExclusion, err = regexp.Compile(exclude)
+		if err != nil {
+			return o, ErrOptions
 		}
 	}
 	return o, nil
@@ -422,6 +437,9 @@ func DiscoverLinkedIn(ctx context.Context, o LinkedInOptions, fetch LinkedInFetc
 	}
 	out := Inventory{Jobs: []Job{}, Truncated: truncated || o.Keywords != ""}
 	for _, j := range jobs {
+		if o.locationExclusion != nil && o.locationExclusion.MatchString(strings.Join(j.Locations, "\n")) {
+			continue
+		}
 		md := map[string]any{"job_id": j.ID}
 		if len(o.CompanyIDs) == 1 {
 			md["linkedin_company_id"] = o.CompanyIDs[0]
