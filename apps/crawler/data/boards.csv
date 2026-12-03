@@ -4783,6 +4783,7 @@ magiceden,magiceden-ashby,https://jobs.ashbyhq.com/magiceden,ashby,"{""token"": 
 magna,magna-careers,https://magna.wd3.myworkdayjobs.com/magna,workday,,workday,
 magnolia,magnolia-greenhouse,https://job-boards.greenhouse.io/magnolia,greenhouse,"{""token"": ""magnolia""}",skip,
 mahindra-group,mahindra-group-careers,https://jobs.mahindracareers.com/,rss,"{""preset"": ""successfactors"", ""feed_url"": ""https://jobs.mahindracareers.com/googlefeed.xml""}",skip,
+mahle,mahle-careers,https://careers.mahle.com/,rss,"{""preset"": ""successfactors"", ""feed_url"": ""https://careers.mahle.com/googlefeed.xml"", ""job_filter"": {""exclude"": ""(?i)careers\\s+inmotion|talent\\s*pool""}}",skip,
 mainstay,mainstay-ashby,https://jobs.ashbyhq.com/mainstay,ashby,"{""token"": ""mainstay""}",skip,
 maintainx,maintainx-greenhouse,https://job-boards.greenhouse.io/maintainx,greenhouse,"{""token"": ""maintainx""}",skip,
 maintea-gmbh,maintea-gmbh-join,https://join.com/companies/maintea,join,"{""slug"": ""maintea""}",nextdata,"{""path"": ""props.pageProps.initialState.job"", ""fields"": {""title"": ""title"", ""description"": ""description"", ""locations"": ""city.cityName"", ""employment_type"": ""employmentType.googleType"", ""job_location_type"": ""workplaceType"", ""date_posted"": ""createdAt""}}"
