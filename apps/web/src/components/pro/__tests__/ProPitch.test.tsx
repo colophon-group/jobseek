@@ -16,35 +16,42 @@ import { ProPitch } from "../ProPitch";
 describe("ProPitch Narrowed preview", () => {
   it("explains both accepted roles and excluded roles with description excerpts", () => {
     render(<ProPitch previewOnly />);
-    const preview = within(screen.getByRole("region", { name: "Narrowed results" }));
-    expect(preview.queryByText("Illustrative examples")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "All results" }));
+    const preview = within(screen.getByRole("list"));
     const rows = preview.getAllByRole("listitem");
     expect(rows).toHaveLength(4);
     expect(rows.filter(row => within(row).queryByText("Match"))).toHaveLength(2);
     expect(rows.filter(row => within(row).queryByText("Filtered out"))).toHaveLength(2);
 
-    const product = screen.getByText("Product Engineer").closest("li")!;
+    const product = preview.getByText("Product Engineer").closest("li")!;
     expect(within(product).getByText("Match")).toBeTruthy();
     expect(product.textContent).toContain("Talk with users weekly");
     expect(product.textContent).toContain("no people management");
 
-    const manager = screen.getByText("Engineering Manager").closest("li")!;
+    const manager = preview.getByText("Engineering Manager").closest("li")!;
     expect(within(manager).getByText("Filtered out")).toBeTruthy();
     expect(manager.textContent).toContain("leading eight engineers");
 
-    const infrastructure = screen.getByText("Infrastructure Engineer").closest("li")!;
+    const infrastructure = preview.getByText("Infrastructure Engineer").closest("li")!;
     expect(within(infrastructure).getByText("Filtered out")).toBeTruthy();
     expect(infrastructure.textContent).toContain("No direct user or customer contact");
     expect(preview.queryByRole("link")).toBeNull();
   });
 
-  it("counts only accepted examples and retains the read-only preview when reopened", () => {
+  it("switches between broad and narrowed results without enabling editing", () => {
     render(<ProPitch previewOnly />);
-    fireEvent.click(screen.getByRole("button", { name: "All results" }));
+    const all = screen.getByRole("button", { name: "All results" });
+    const narrowed = screen.getByRole("button", { name: "Narrowed" });
+    expect(narrowed.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    fireEvent.click(all);
+    expect(all.getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByText("2 matches")).toBeTruthy();
-    expect(screen.queryByText("4 matches")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Narrowed" }));
-    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+    fireEvent.click(narrowed);
+    expect(narrowed.getAttribute("aria-pressed")).toBe("true");
+    const preview = within(screen.getByRole("region", { name: "Narrowed results" }));
+    expect(preview.getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.queryByText("Filtered out")).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit matching criteria" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Remove matching criteria" })).toBeNull();
   });

@@ -18,6 +18,19 @@ const (
 func (authorityRejection) Error() string { return ErrAuthorityLost.Error() }
 func (authorityRejection) Unwrap() error { return ErrAuthorityLost }
 
+// IsClaimLocalAuthorityLoss reports a single rejection limited to the current
+// claim's snapshot, write fence, or receipt. A mixed or unknown failure must
+// still exit the worker, since it may include a loss of process-wide authority.
+func IsClaimLocalAuthorityLoss(err error) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		switch err {
+		case cacheSnapshotRejection, fenceRejection, receiptRejection:
+			return true
+		}
+	}
+	return false
+}
+
 // AuthorityLossReason exposes a bounded diagnostic without granting recovery
 // authority or changing errors.Is(err, ErrAuthorityLost).
 func AuthorityLossReason(err error) string {

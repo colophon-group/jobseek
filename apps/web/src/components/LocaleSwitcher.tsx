@@ -72,7 +72,7 @@ export function LocaleSwitcher({ className }: LocaleSwitcherProps) {
               {locales.map((locale) => (
                 <DropdownMenu.Item
                   key={locale}
-                  className={`flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none hover:bg-border-soft ${locale === currentLocale ? "font-semibold" : ""}`}
+                  className={`flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none hover:bg-border-soft data-[highlighted]:bg-border-soft ${locale === currentLocale ? "font-semibold" : ""}`}
                   onSelect={() => handleSelect(locale)}
                 >
                   <LocaleFlag locale={locale} size={20} className="block" />

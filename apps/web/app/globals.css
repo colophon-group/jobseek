@@ -6,6 +6,22 @@ html:has([data-service-shutdown-notice]) [data-cookie-banner] {
   display: none;
 }
 
+/* Keep the notice and authentication controls in the same scroll flow on
+ * small screens so either can be reached without dismissing the other. */
+@media (max-width: 40rem), (max-height: 44rem) {
+  body:has([data-auth-shell]:not([hidden] *)) [data-service-shutdown-notice] {
+    position: relative;
+    inset: auto;
+    width: calc(100% - 1.5rem);
+    max-height: none;
+    margin-bottom: 1rem;
+  }
+
+  body:has([data-service-shutdown-notice]) [data-auth-shell] {
+    min-height: auto;
+  }
+}
+
 /* Reserve the detail column for the whole page, including company/watchlist
  * controls. Keep the selector on each page (not the shared app layout) so a
  * page retained by Next's Activity boundary cannot narrow another route. */
@@ -288,6 +304,7 @@ html[data-explore-pending] [data-explore-pending-skeleton] { display: block; }
 .blog-post table { border-collapse: collapse; width: 100%; margin: 1.25em 0; }
 .blog-post th, .blog-post td { border: 1px solid var(--divider); padding: 0.5em 0.75em; text-align: left; }
 .blog-post th { font-weight: 600; }
+.blog-post :not(pre) > code { overflow-wrap: anywhere; }
 .blog-post pre {
   background: var(--code-bg);
   border: 1px solid var(--code-border);
@@ -358,6 +375,13 @@ html[data-explore-pending] [data-explore-pending-skeleton] { display: block; }
 @keyframes tooltip-out {
   from { opacity: 1; transform: scale(1); }
   to { opacity: 0; transform: scale(0.96); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-spin,
+  .animate-pulse {
+    animation: none;
+  }
 }
 
 /* ── Base reset (inside @layer so Tailwind utilities can override) ── */

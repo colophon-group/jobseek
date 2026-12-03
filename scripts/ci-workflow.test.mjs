@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -277,6 +278,9 @@ function runCrawlerDeployReconciler({
   statuses = [],
   finalPrOverride = null,
   lateHolds = null,
+  pageSize = 25,
+  failedListReads = 0,
+  incompleteList = false,
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "crawler-deploy-reconcile-"));
   const log = join(dir, "gh.log");
@@ -286,11 +290,35 @@ function runCrawlerDeployReconciler({
     `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >> "$MOCK_GH_LOG"
-if [[ "$1 $2" == "pr list" ]]; then
-  jq -c --argjson statuses "$MOCK_STATUSES" '
-    [.[] | {number, isDraft, headRefOid,
-      statusCheckRollup: ($statuses | map({__typename: "StatusContext",
-        context, state: (.state | ascii_upcase)}))}]
+if [[ "$1 $2" == "api graphql" ]]; then
+  reads=0
+  if [[ -f "$MOCK_LIST_READ_COUNT" ]]; then
+    reads=$(cat "$MOCK_LIST_READ_COUNT")
+  fi
+  reads=$((reads + 1))
+  printf '%s' "$reads" > "$MOCK_LIST_READ_COUNT"
+  if (( reads <= MOCK_FAILED_LIST_READS )); then
+    printf '{"data":'
+    printf 'GitHub gateway timeout (HTTP 504)\\n' >&2
+    exit 1
+  fi
+  jq -c --argjson statuses "$MOCK_STATUSES" --argjson size "$MOCK_PAGE_SIZE" \
+    --argjson incomplete "$MOCK_INCOMPLETE_LIST" '
+    . as $prs |
+    ([$statuses[] | select(.context == "Crawler Deploy Gate") | .state | ascii_upcase] | first) as $gate |
+    [range(0; ([($prs | length), 1] | max); $size) as $start |
+      {data: {repository: {pullRequests: {
+        pageInfo: {hasNextPage: ($incomplete or ($start + $size < ($prs | length))),
+                   endCursor: ("page-" + ($start | tostring))},
+        nodes: ($prs[$start:$start + $size] | map({
+          number, isDraft, headRefOid,
+          headRepository: {nameWithOwner: (.listedStatusRepo // "colophon-group/jobseek")},
+          headRef: {target: {
+            oid: (.listedStatusHead // .headRefOid),
+            status: {context: {state: (.listedGateState // $gate)}}
+          }}
+        }))
+      }}}}]
   ' <<<"$MOCK_PRS"
   exit 0
 fi
@@ -305,11 +333,9 @@ if [[ "$1 $2" == "pr view" ]]; then
     printf '%s' "$MOCK_FINAL_PR_JSON"
     exit 0
   fi
-  jq -c --argjson number "$3" --argjson statuses "$MOCK_STATUSES" '
+  jq -c --argjson number "$3" '
     .[] | select(.number == $number) |
-    {state: (.state // "OPEN"), isDraft, headRefOid,
-     statusCheckRollup: ($statuses | map({__typename: "StatusContext",
-       context, state: (.state | ascii_upcase)}))}
+    {state: (.state // "OPEN"), isDraft, headRefOid}
   ' <<<"$MOCK_PRS"
   exit 0
 fi
@@ -361,6 +387,10 @@ exit 1
         REPO: "colophon-group/jobseek",
         TARGET_URL: "https://example.test/run/1",
         MOCK_GH_LOG: log,
+        MOCK_PAGE_SIZE: String(pageSize),
+        MOCK_LIST_READ_COUNT: join(dir, "list-reads"),
+        MOCK_FAILED_LIST_READS: String(failedListReads),
+        MOCK_INCOMPLETE_LIST: String(incompleteList),
         MOCK_PR_VIEW_COUNT: join(dir, "pr-views"),
         MOCK_FINAL_PR_JSON: finalPrOverride ? JSON.stringify(finalPrOverride) : "",
         MOCK_HOLD_READ_COUNT: join(dir, "hold-reads"),
@@ -1665,7 +1695,7 @@ test("scheduled maintenance one-offs carry exact validated provenance labels", (
     "com.docker.compose.project=deploy",
     "com.docker.compose.oneoff=True",
     "jobseek.maintenance.operation=${TASK}",
-    "jobseek.maintenance.issue=2630",
+    "maintenance_issue=2630",
     "jobseek.maintenance.revision=${GITHUB_SHA}",
     "jobseek.maintenance.budget-seconds=${operation_budget}",
   ]) {
@@ -1681,7 +1711,7 @@ test("scheduled maintenance one-offs carry exact validated provenance labels", (
   assert.match(crawlerScheduledMaintenanceWorkflow, /operation_budget=7200/);
   assert.match(
     crawlerScheduledMaintenanceWorkflow,
-    /if \[\[ "\$TASK" == backfill-typesense \|\| "\$TASK" == verify-typesense-taxonomies \]\]; then[\s\S]*operation_budget=14400/,
+    /if \[\[ "\$TASK" == backfill-typesense \|\| "\$TASK" == verify-typesense-taxonomies \|\| "\$TASK" == \*-removed-board-postings \]\]; then[\s\S]*operation_budget=14400/,
   );
   assert.match(
     crawlerScheduledMaintenanceWorkflow,
@@ -1697,11 +1727,11 @@ test("taxonomy verification dispatch is exact-revision and verification-only", (
   );
   assert.match(
     crawlerScheduledMaintenanceWorkflow,
-    /if \[\[ "\$task" == backfill-typesense \|\| "\$task" == verify-typesense-taxonomies \]\]; then[\s\S]*\^\[0-9a-f\]\{40\}\$/,
+    /if \[\[ "\$task" == backfill-typesense \|\| "\$task" == verify-typesense-taxonomies \|\| "\$task" == \*-removed-board-postings \]\]; then[\s\S]*\^\[0-9a-f\]\{40\}\$/,
   );
   assert.match(
     crawlerScheduledMaintenanceWorkflow,
-    /if \[\[ "\$TASK" == backfill-typesense \|\| "\$TASK" == verify-typesense-taxonomies \]\]; then[\s\S]*Live crawler revision does not match the requested deployment[\s\S]*Expected exactly one live exporter container[\s\S]*Live exporter still has a relational mirror credential/,
+    /if \[\[ "\$TASK" == backfill-typesense \|\| "\$TASK" == verify-typesense-taxonomies \|\| "\$TASK" == \*-removed-board-postings \]\]; then[\s\S]*Live crawler revision does not match the requested deployment[\s\S]*Expected exactly one live exporter container[\s\S]*Live exporter still has a relational mirror credential/,
   );
   const verificationBranch = crawlerScheduledMaintenanceWorkflow.match(
     /elif \[\[ "\$TASK" == verify-typesense-taxonomies \]\]; then[\s\S]*?^              fi$/m,
@@ -1715,8 +1745,76 @@ test("taxonomy verification dispatch is exact-revision and verification-only", (
   assert.doesNotMatch(verificationBranch[0], /crawler reconcile/);
   assert.match(
     crawlerScheduledMaintenanceWorkflow,
-    /\^crawler-\(backfill-typesense\|refresh-typesense\|verify-typesense-taxonomies\)-/,
+    /\^crawler-\(backfill-typesense\|refresh-typesense\|verify-typesense-taxonomies\|inspect-removed-board-postings\|repair-removed-board-postings\)-/,
   );
+});
+
+test("removed-board repair requires a digest-bound inspect task on the active release", () => {
+  const workflow = crawlerScheduledMaintenanceWorkflow;
+  assert.match(workflow, /inspect-removed-board-postings[\s\S]*repair-removed-board-postings/);
+  assert.match(workflow, /refs\/heads\/main[\s\S]*INPUT_REMOVED_BOARD_PLAN_SHA.*\{64\}/);
+  assert.match(workflow, /flock -w 7200 9[\s\S]*Live crawler revision does not match the requested deployment[\s\S]*DATA_FILES_SHA256/);
+  assert.match(workflow, /boards\.csv,dst=\/run\/jobseek-boards\.csv,readonly/);
+  assert.match(workflow, /removed-board-postings[\s\S]*required_env=\(LOCAL_DATABASE_URL\)/);
+  assert.match(workflow, /verify_removed_board_release "\$release" "\$active_revision" "\$image"[\s\S]*runtime_env_source="\$release\/environment\.env"[\s\S]*required_env=\(LOCAL_DATABASE_URL\)[\s\S]*read_exact_env "\$key" "\$runtime_env_source"/);
+  assert.match(workflow, /operation_budget=120[\s\S]*--sweep-removed-board-postings[\s\S]*repair-removed-board-postings[\s\S]*operation_command\+=\("\$REMOVED_BOARD_PLAN_SHA"\)/);
+});
+
+test("removed-board maintenance rejects a mixed generation and supports data-only revisions", (t) => {
+  const workflow = crawlerScheduledMaintenanceWorkflow;
+  const exactEnv = workflow.match(/^ {12}read_exact_env\(\) \{[\s\S]*?^ {12}\}/m)?.[0];
+  const verifyRelease = workflow.match(/^ {12}verify_removed_board_release\(\) \{[\s\S]*?^ {12}\}/m)?.[0];
+  assert.ok(exactEnv && verifyRelease);
+
+  const release = mkdtempSync(join(tmpdir(), "removed-board-release-"));
+  t.after(() => rmSync(release, { recursive: true, force: true }));
+  const revision = "a".repeat(40);
+  const dataRevision = "b".repeat(40);
+  const repository = "ghcr.io/colophon-group/jobseek-crawler";
+  const image = `${repository}@sha256:${"c".repeat(64)}`;
+  const identity = `JOBSEEK_DEPLOY_REVISION=${revision}\nCRAWLER_IMAGE_REF=${image}\n`;
+  const environment = identity + "LOCAL_DATABASE_URL=fixture-value\n";
+  const hash = (body) => createHash("sha256").update(body).digest("hex");
+  function writeRelease(env = environment, success = identity) {
+    writeFileSync(join(release, "environment.env"), env, { mode: 0o600 });
+    writeFileSync(join(release, "success.env"), success);
+    writeFileSync(join(release, "release.manifest"), [
+      "RELEASE_FORMAT_VERSION=3",
+      `ENVIRONMENT_SHA256=${hash(env)}`,
+      `SUCCESS_SHA256=${hash(success)}`,
+      `DATA_REVISION=${dataRevision}`,
+      "",
+    ].join("\n"));
+  }
+  function verify() {
+    return spawnSync("bash", [
+      "-ec",
+      `${exactEnv}\n${verifyRelease}\nverify_removed_board_release "$@"`,
+      "verify-release",
+      release,
+      revision,
+      image,
+    ], { encoding: "utf8" });
+  }
+
+  writeRelease();
+  const valid = verify();
+  assert.equal(valid.status, 0, valid.stderr);
+
+  writeFileSync(join(release, "environment.env"), environment + "ALTERED=true\n");
+  const wrongEnvironmentHash = verify();
+  assert.equal(wrongEnvironmentHash.status, 1);
+  assert.doesNotMatch(wrongEnvironmentHash.stderr, /fixture-value/);
+
+  writeRelease();
+  writeFileSync(join(release, "success.env"), identity + "ALTERED=true\n");
+  assert.equal(verify().status, 1);
+
+  writeRelease(environment, identity.replace(revision, dataRevision));
+  assert.equal(verify().status, 1);
+
+  writeRelease(environment.replace(image, `${repository}@sha256:${"d".repeat(64)}`));
+  assert.equal(verify().status, 1);
 });
 
 test("recurring crawler operations use the bounded maintenance wrapper", () => {
@@ -2516,7 +2614,9 @@ test("crawler deploy gate runs trusted and path-aware on PR state changes", () =
   assert.match(reconcileCrawlerDeployGateScript, /statuses\/\$head_sha/);
   assert.match(reconcileCrawlerDeployGateScript, /context="Crawler Deploy Gate"/);
   assert.match(reconcileCrawlerDeployGateScript, /state=failure/);
-  assert.match(reconcileCrawlerDeployGateScript, /gh pr view "\$pr"/);
+  assert.match(reconcileCrawlerDeployGateScript, /read_gh pr view "\$pr"/);
+  assert.match(reconcileCrawlerDeployGateScript, /context\(name: "Crawler Deploy Gate"\)/);
+  assert.doesNotMatch(reconcileCrawlerDeployGateScript, /statusCheckRollup/);
   assert.match(
     reconcileCrawlerDeployGateScript,
     /Draft PR; no merge authority is granted/,
@@ -2776,8 +2876,9 @@ test("crawler gate skips file classification for a new ready PR when no hold exi
   assert.doesNotMatch(result.calls, /\/pulls\//);
 });
 
-test("crawler gate dispatch sweeps all PRs if a hold event was replaced", () => {
+test("crawler gate dispatch sweeps all pages if a hold event was replaced", () => {
   const result = runCrawlerDeployReconciler({
+    pageSize: 1,
     prs: [
       { number: 123, isDraft: false, headRefOid: "a".repeat(40) },
       { number: 456, isDraft: false, headRefOid: "b".repeat(40) },
@@ -2785,11 +2886,55 @@ test("crawler gate dispatch sweeps all PRs if a hold event was replaced", () => 
   });
 
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.calls, /pr list/);
+  assert.match(result.calls, /api graphql --paginate --slurp/);
   assert.match(result.calls, /pr view 123/);
   assert.match(result.calls, /pr view 456/);
   assert.match(result.calls, /statuses\/a{40}.*-f state=success/);
   assert.match(result.calls, /statuses\/b{40}.*-f state=success/);
+});
+
+test("crawler gate retries a failed listing without using its partial output", () => {
+  const result = runCrawlerDeployReconciler({ failedListReads: 1 });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal((result.calls.match(/^api graphql /gm) ?? []).length, 2);
+  assert.match(result.calls, /statuses\/a{40}.*-f state=success/);
+});
+
+test("crawler gate writes no statuses when the listing is incomplete or retry attempts run out", () => {
+  for (const [options, reads, error] of [
+    [{ incompleteList: true }, 1, /malformed or incomplete JSON/],
+    [{ failedListReads: 4 }, 3, /could not list open pull requests/],
+  ]) {
+    const result = runCrawlerDeployReconciler(options);
+
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, error);
+    assert.equal((result.calls.match(/^api graphql /gm) ?? []).length, reads);
+    assert.doesNotMatch(result.calls, /pr view|issue list|\/statuses\//);
+  }
+});
+
+test("crawler gate refreshes a listed success from a different head or repository", () => {
+  for (const override of [
+    { listedStatusHead: "b".repeat(40) },
+    { listedStatusRepo: "contributor/jobseek" },
+  ]) {
+    const result = runCrawlerDeployReconciler({
+      prs: [{
+        number: 123,
+        isDraft: false,
+        headRefOid: "a".repeat(40),
+        listedGateState: "SUCCESS",
+        ...override,
+      }],
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.calls, /pr view 123/);
+    assert.match(result.calls, /statuses\/a{40}.*-f state=success/);
+    assert.doesNotMatch(result.calls, /statuses\/b{40}/);
+  }
 });
 
 test("crawler gate does not write status after a head or draft transition", () => {

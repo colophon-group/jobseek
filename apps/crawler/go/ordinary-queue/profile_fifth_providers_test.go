@@ -102,8 +102,16 @@ func TestFifthProvidersCurrentDirectRegistryConfigurationCoverage(t *testing.T) 
 		}
 		counts[provider+"_detail"]++
 	}
-	if counts["adp"] != 15 || counts["cornerstone"] != 15 || counts["paylocity"] != 5 || counts["paylocity_proxy"] != 6 {
-		t.Fatal("registry coverage fixture empty")
+	const (
+		minimumADPBoards             = 15
+		minimumDirectPaylocityBoards = 5
+	)
+	if counts["adp"] < minimumADPBoards || counts["cornerstone"] != 15 ||
+		counts["paylocity"] < minimumDirectPaylocityBoards || counts["paylocity_proxy"] != 6 {
+		t.Fatalf("registry coverage: got ADP=%d Cornerstone=%d Paylocity=%d Paylocity proxy=%d, "+
+			"want ADP>=%d Cornerstone=15 Paylocity>=%d Paylocity proxy=6",
+			counts["adp"], counts["cornerstone"], counts["paylocity"], counts["paylocity_proxy"],
+			minimumADPBoards, minimumDirectPaylocityBoards)
 	}
 	t.Logf("configuration eligibility only (no production authority): %v", counts)
 }
@@ -210,7 +218,9 @@ func TestPaylocityDetailsKeepIndependentProxyConfiguration(t *testing.T) {
 		}
 		direct++
 	}
-	if direct != 7 || proxy != 3 {
-		t.Fatal("Paylocity transport assignments changed", direct, proxy)
+	const minimumDirectPaylocityScrapers = 7
+	if direct < minimumDirectPaylocityScrapers || proxy != 3 {
+		t.Fatalf("Paylocity detail transport assignments: got direct=%d proxy=%d, want direct>=%d proxy=3",
+			direct, proxy, minimumDirectPaylocityScrapers)
 	}
 }

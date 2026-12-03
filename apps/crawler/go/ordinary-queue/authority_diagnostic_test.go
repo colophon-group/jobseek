@@ -23,6 +23,26 @@ func TestAuthorityLossDiagnosticsPreserveFenceIdentityWithoutMessages(t *testing
 	}
 }
 
+func TestOnlyClaimLocalAuthorityRejectionsCanContinue(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		local bool
+	}{
+		{cacheSnapshotRejection, true},
+		{fenceRejection, true},
+		{receiptRejection, true},
+		{epochRejection, false},
+		{leaseRejection, false},
+		{acknowledgementRejection, false},
+		{ErrAuthorityLost, false},
+		{errors.Join(receiptRejection, ErrAuthorityLost), false},
+	} {
+		if got := IsClaimLocalAuthorityLoss(fmt.Errorf("wrapped: %w", tc.err)); got != tc.local {
+			t.Fatalf("claim-local classification for %T: got %t, want %t", tc.err, got, tc.local)
+		}
+	}
+}
+
 func TestRealCacheSnapshotRefusalRetainsCommittedReceiptAndLease(t *testing.T) {
 	f := realAuthority(t, Monitor, Simple)
 	claim := mustClaim(t, f)

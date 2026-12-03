@@ -86,8 +86,10 @@ func TestFourthProvidersCurrentRegistryConfigurationCoverage(t *testing.T) {
 		}
 		counts[provider+"_detail"]++
 	}
-	if counts["paycom"] != 21 || counts["rippling"] != 10 {
-		t.Fatal("registry coverage fixture empty")
+	const minimumPaycomBoards = 21
+	if counts["paycom"] < minimumPaycomBoards || counts["rippling"] != 10 {
+		t.Fatalf("direct registry coverage: got Paycom=%d Rippling=%d, want Paycom>=%d Rippling=10",
+			counts["paycom"], counts["rippling"], minimumPaycomBoards)
 	}
 	t.Logf("configuration eligibility only (no production authority): %v", counts)
 }

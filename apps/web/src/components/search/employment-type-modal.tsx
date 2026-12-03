@@ -7,6 +7,7 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import { ScrollFade } from "@/components/ui/scroll-fade";
 import { getEmploymentTypeCounts } from "@/lib/actions/taxonomy";
 import { FacetCount } from "./facet-count";
+import { useDialogFocusRestore } from "./use-searchable-dialog-focus";
 
 function useEmploymentTypes() {
   const { t } = useLingui();
@@ -43,6 +44,7 @@ export function EmploymentTypeModal({
   filters,
 }: EmploymentTypeModalProps) {
   const { t } = useLingui();
+  const { rememberTriggerFocusOnOpen, restoreTriggerFocusOnClose } = useDialogFocusRestore();
   const EMPLOYMENT_TYPES = useEmploymentTypes();
   const selectedSet = useMemo(() => new Set(selected), [selected]);
 
@@ -64,9 +66,11 @@ export function EmploymentTypeModal({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40 data-[state=open]:animate-in data-[state=open]:fade-in-0" />
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40 motion-safe:data-[state=open]:animate-in data-[state=open]:fade-in-0" />
         <Dialog.Content
-          className="fixed left-1/2 top-1/2 z-50 flex max-h-[85vh] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-border-soft bg-surface shadow-xl data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
+          onOpenAutoFocus={rememberTriggerFocusOnOpen}
+          onCloseAutoFocus={restoreTriggerFocusOnClose}
+          className="fixed left-1/2 top-1/2 z-50 flex max-h-[85vh] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-border-soft bg-surface shadow-xl motion-safe:data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
           aria-describedby={undefined}
         >
           {/* Header */}
@@ -90,7 +94,7 @@ export function EmploymentTypeModal({
           <ScrollFade wrapperClassName="flex-1 min-h-0" className="px-5 py-4">
             {loading && counts === null ? (
               <div className="flex items-center justify-center py-12">
-                <Loader2 size={20} className="animate-spin text-muted" />
+                <Loader2 size={20} className="motion-safe:animate-spin text-muted" />
               </div>
             ) : (
               <div className="flex flex-col gap-2">

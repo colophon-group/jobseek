@@ -593,10 +593,15 @@ rechecks the backup and restore evidence immediately before creating
 the disabled role and before enabling its login. A missing, failed, stale or
 mismatched result stops installation. Reserve a maintenance window for the
 restore drill; a source merge does not authorize the host operation.
+The installation drill restores every file and replays archived WAL through
+the selected backup's first consistent checkpoint, promotes the isolated
+server, and checks every relation. Use the standalone restore drill to rehearse
+replay through the end of the archive.
 The role helper uses the reviewed default scratch, image and config paths;
 it does not inherit shell startup files or operator path overrides. Admit disk
 and memory capacity against those exact defaults before dispatch. During the
-loader and isolated server phases, the drill samples scratch free space once
+sequential loader and isolated server phases, each container has a 4 GiB
+memory limit. The drill samples scratch free space once
 per second and aborts below 10 GiB, leaving a 2 GiB cleanup margin above the
 8 GiB operational floor. Measurement failure also aborts. Only that run's named
 containers and scratch are removed; low-space failures override debug-data
@@ -613,6 +618,8 @@ credentials are provisioned separately from the workflow. Before each
 operator export, run the workflow's read-only `audit-feed-role` action from the
 exact current `main` revision and retain its successful role/HBA receipt; a
 future automated export must make that audit its own preflight.
+After the HBA check, the audit reports a missing, unsafe, unreadable or
+mismatched installed helper before attempting the database role check.
 
 PostgreSQL TLS is not required on this local-crawler data path under the
 current threat model: the database contains crawler-source job data rather
@@ -899,6 +906,11 @@ the Grafana-backed PostgreSQL operational preflight before stopping or
 replacing any workload. It requires fresh telemetry, database readiness, at
 least 15% XFS free, at least 20% backup-repository free, the full reserve, a
 fresh successful backup, and no archive failure in the latest hour.
+Capacity checks pair available bytes with size for the canonical data mount
+`/mnt/HC_Volume_105256309` and backup mount `/mnt/jobseek-postgresql-backups`.
+The web PostgreSQL alias `/mnt/jobseek-postings-postgresql` shares the data
+device. The preflight uses the canonical mount to avoid substituting an alias
+or another filesystem for missing or ambiguous capacity evidence.
 
 ## Fleet Observability
 
@@ -1372,6 +1384,14 @@ stage-1/5/25 evidence gates, and emergency disable procedure are documented in
 
 ## Board Quarantine Recovery
 
+The host sampler refreshes the counts of quarantined and terminal boards
+with active postings at most once every 15 minutes. It checks for one
+active posting per board using the existing partial index.
+`jobseek_crawler_board_integrity_snapshot_unixtime` records the age of the
+cached counts. A failed refresh reports through the `postgresql-board-integrity`
+probe without clearing database readiness or republishing stale counts. Core
+PostgreSQL, backup, and reconciliation telemetry retain their minute cadence.
+
 Ordinary monitor failures are recoverable. After five consecutive failures a
 configured board remains enabled with `board_status='quarantined'`; its
 `next_check_at` continues the exponential schedule capped at 24 hours. Redis
@@ -1382,8 +1402,12 @@ The PostgreSQL host sampler exports the durable cohort:
 
 - `jobseek_crawler_quarantined_boards`
 - `jobseek_crawler_quarantine_oldest_seconds`
-- `jobseek_crawler_quarantine_active_postings`
+- `jobseek_crawler_quarantine_boards_with_active_postings`
 - `jobseek_crawler_board_recoveries_total`
+
+The board count measures the cohort preserved during recovery.
+The stale-quarantine and stalled-recovery alerts track this cohort, and the
+phantom-active alert covers disabled and confirmed-gone boards.
 
 Inspect the source of truth without changing it:
 
@@ -1432,39 +1456,37 @@ recover through the provider-native monitor path. A configured `gone` board
 is eligible only after the spaced provider-gone policy has recorded its
 terminal timestamp and at least two confirmations.
 
-Start with the read-only classification from a deployed crawler container:
+For disabled boards with a configuration-removal receipt, use the manual
+`inspect-removed-board-postings` task in
+[`crawler-scheduled-maintenance.yml`](../.github/workflows/crawler-scheduled-maintenance.yml).
+Supply the exact running crawler revision and a UTC last-seen cutoff at least
+seven days old. It verifies the installed runtime and CSV digests, reads the
+database connection details from the same release, and proposes at most 1,000
+active postings. A board with a recent or unknown last sighting on any
+active posting stays outside the repair. The dry run returns aggregate counts
+and a digest binding the release revision, CSV, cutoff, board receipts, and
+exact posting rows.
 
-```bash
-docker exec deploy-worker-1-1 uv run --no-sync crawler sweep-phantoms --dry-run
-```
+Use `repair-removed-board-postings` with the same revision, cutoff, and the
+returned digest. The crawler mutation lock prevents a concurrent deployment.
+The command briefly takes the existing native writer and lease-reaper barrier
+before rechecking the plan and locking its boards in one bounded PostgreSQL
+transaction. Any drift rolls back the transaction. Inspect again
+after each successful batch until the supported cohort is clear. Boards
+without removal receipts require separate investigation, especially when one
+of the active sources recently reported their postings.
 
-The live invocation holds a PostgreSQL session advisory lock, commits at most
-1,000 rows per transaction, and rechecks terminal board state inside every
-chunk. `FOR UPDATE SKIP LOCKED` lets live workers finish rows they already
-own. The default invocation is capped at 100 chunks; if `remaining_postings`
-is nonzero, rerun the same command rather than increasing limits during an
-incident:
+Each tombstone advances `updated_at` so the normal local PostgreSQL-to-Typesense
+exporter publishes it. Follow normal reconciliation to verify the index
+caught up and the scheduled refresh updated derived counts.
 
-```bash
-docker exec deploy-worker-1-1 uv run --no-sync crawler sweep-phantoms
-```
-
-Every tombstone sets `updated_at=clock_timestamp()` so the ordered exporter
-publishes it through the normal local PostgreSQL-to-Typesense CDC path. The
-command also recomputes Typesense company/taxonomy counts. A signal or failure rolls back only the current
-chunk; already committed chunks remain safe and the next invocation resumes
-from the remaining active rows.
-
-The PostgreSQL host sampler checks the invariant every minute:
-
-- `jobseek_crawler_phantom_active_boards`
-- `jobseek_crawler_phantom_active_postings`
-- `jobseek_crawler_phantom_active_oldest_seconds`
+The PostgreSQL host sampler publishes `jobseek_crawler_phantom_active_boards`.
+Use the read-only maintenance inspection for exact posting counts before a repair.
 
 `CrawlerPhantomActivePostings` fires after 15 minutes of nonzero drift. After
-a repair, require the local count to be zero, wait for the exporter cursor to
-pass the repair timestamps, and compare exact active posting IDs in local
-PostgreSQL and Typesense for every affected company. Do not clear the alert or
+a repair, require the inspected cohort count to be zero, wait for the exporter
+cursor to pass the repair timestamps, and compare exact active posting IDs in
+local PostgreSQL and Typesense for every affected company. Do not clear the alert or
 edit exporter cursors manually.
 
 ## Provider-Gone Confirmation and Recovery
@@ -1630,8 +1652,10 @@ Current policy:
 
 - on the pull-only crawler host, prune all unused Docker builder cache; on the
   other hosts, prune builder cache older than 24 hours
-- automated image deletion is limited to the recurring source proven on the
-  crawler host: old `jobseek-crawler` and `jobseek-crawler-browser` releases;
+- automated image deletion on the crawler host covers old `jobseek-crawler`
+  releases. It also covers old `jobseek-crawler-browser` releases when the
+  active release uses the legacy backend. With a verified native release, the
+  retired browser images are held outside the deletion set;
   do not age-prune unrelated or data-host images because image creation time is
   not local pull time and cannot safely exclude a concurrent pull/deploy window
 - if root free space remains below the role floor after policy-safe cleanup,
@@ -1646,9 +1670,9 @@ Current policy:
   required by manual capacity work
 - on the crawler host, share the deploy mutation lock, keep every image
   referenced by any running or stopped container, and keep two distinct unused
-  `jobseek-crawler` and `jobseek-crawler-browser` images referenced by the
-  newest verified prior release generations; remove failed candidates and
-  older generations by immutable image ID
+  images per managed repository referenced by the newest verified prior
+  generations. Remove failed candidates and older generations by immutable
+  image ID
 
 The crawler-specific rule matters because repeated versioned deploys can
 consume tens of GiB before a normal age-based prune would trigger.
@@ -1827,6 +1851,11 @@ The older crawler-only
 read-only, 24-hour detector for running unmanaged containers and active-exited
 transient services in scheduled crawler maintenance. It does not replace the
 fleet conformance or authorize cleanup.
+
+The native check recognizes the narrowed-filter worker when the active
+`jobseek-ai-filter-refresh.service` has an attached Docker client for the
+container name, pinned image, and worker entry point. A name match alone
+still reports an unmanaged container.
 
 ## Codex Runner Timers
 

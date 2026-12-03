@@ -32,6 +32,7 @@ DEFAULT_CODEX_ERROR_REVIEW_STATUS = Path("/srv/jobseek-codex/inputs/error-review
 DEFAULT_TYPESENSE_SNAPSHOT_ROOT = Path("/mnt/jobseek-typesense-backup")
 REDIS_CAPACITY_CACHE_MAX_AGE_SECONDS = 6 * 60 * 60
 REDIS_CAPACITY_RETRY_SECONDS = 6 * 60 * 60
+POSTGRES_BOARD_INTEGRITY_REFRESH_SECONDS = 15 * 60
 POSTGRES_EMERGENCY_RESERVE_NAME = ".jobseek-postgresql-emergency-reserve"
 POSTGRES_EMERGENCY_RESERVE_BYTES = 2_147_483_648
 WEB_POSTGRES_HELPER_IMAGE = (
@@ -97,7 +98,6 @@ ROLE_UNITS = {
         "jobseek-crawler-reconciliation.timer",
         "jobseek-ats-inventory.timer",
         "jobseek-codex-governor.timer",
-        "jobseek-codex-daily-annotations.timer",
         "jobseek-codex-daily-error-review.timer",
     ),
     "postgresql": (
@@ -122,7 +122,7 @@ ROLE_BACKUPS = {
 }
 
 OPTIONAL_ROLE_UNITS = {
-    "crawler": (),
+    "crawler": ("jobseek-codex-daily-annotations.timer",),
     "postgresql": (),
     "typesense": ("jobseek-web-postgresql-backup.timer",),
 }
@@ -1000,16 +1000,21 @@ WHERE table_schema = 'public'
   );
 """.strip()
 
+# Limit each posting lookup to the first match in the active-board index.
 BOARD_QUARANTINE_STATS_SQL = """
 SELECT
   count(*) FILTER (WHERE jb.board_status = 'quarantined'),
   COALESCE(max(extract(epoch FROM now() - jb.quarantined_at))
     FILTER (WHERE jb.board_status = 'quarantined'), 0),
   (SELECT count(*)
-   FROM job_posting jp
-   JOIN job_board owner ON owner.id = jp.board_id
-   WHERE jp.is_active = true
-     AND owner.board_status = 'quarantined'),
+   FROM job_board owner
+   CROSS JOIN LATERAL (
+     SELECT 1
+     FROM job_posting jp
+     WHERE jp.board_id = owner.id AND jp.is_active
+     LIMIT 1
+   ) posting
+   WHERE owner.board_status = 'quarantined'),
   COALESCE(sum(jb.recovery_count), 0)
 FROM job_board jb;
 """.strip()
@@ -1045,24 +1050,28 @@ FROM job_board jb;
 """.strip()
 
 PHANTOM_ACTIVE_STATS_SQL = """
-SELECT
-  count(DISTINCT jb.id),
-  count(jp.id),
-  COALESCE(max(extract(epoch FROM now() - jp.updated_at)), 0)
-FROM job_posting jp
-JOIN job_board jb ON jb.id = jp.board_id
-WHERE jp.is_active = true
-  AND jb.board_status IN ('disabled', 'gone');
+SELECT count(*)
+FROM job_board jb
+CROSS JOIN LATERAL (
+  SELECT 1
+  FROM job_posting jp
+  WHERE jp.board_id = jb.id AND jp.is_active
+  LIMIT 1
+) posting
+WHERE jb.board_status IN ('disabled', 'gone');
 """.strip()
 
 
 def _postgresql_query(container: str, sql: str, *, timeout: int = 60) -> str:
+    statement_timeout_ms = max(1, timeout * 1000 - 5000)
     result = _run(
         [
             "docker",
             "exec",
             "--user",
             "postgres",
+            "--env",
+            f"PGOPTIONS=-c statement_timeout={statement_timeout_ms}",
             container,
             "sh",
             "-c",
@@ -1078,6 +1087,25 @@ def _postgresql_query(container: str, sql: str, *, timeout: int = 60) -> str:
     return result.stdout.strip()
 
 
+def _wait_for_postgresql_sampler() -> None:
+    """Wait for superseded sampler reads to leave PostgreSQL before promotion."""
+    sql = """
+        SELECT count(*) FROM pg_stat_activity
+        WHERE application_name = 'jobseek:host-observability'
+          AND backend_type = 'client backend'
+          AND state = 'active'
+          AND pid <> pg_backend_pid()
+    """
+    deadline = time.monotonic() + 180
+    remaining = int(deadline - time.monotonic())
+    while remaining >= 6:
+        if _postgresql_query("postgres", sql, timeout=min(10, remaining)) == "0":
+            return
+        time.sleep(min(3, max(0, deadline - time.monotonic())))
+        remaining = int(deadline - time.monotonic())
+    raise ProbeError("previous PostgreSQL sampler queries did not finish within 180 seconds")
+
+
 def _collect_board_quarantine_metrics(lines: list[str], container: str) -> None:
     """Expose durable quarantine state from the source-of-truth database."""
 
@@ -1091,7 +1119,7 @@ def _collect_board_quarantine_metrics(lines: list[str], container: str) -> None:
     if len(fields) != 4:
         raise ProbeError("board quarantine statistics query returned an unexpected shape")
     try:
-        quarantined, oldest_seconds, active_postings, recoveries = (
+        quarantined, oldest_seconds, boards_with_postings, recoveries = (
             float(value) for value in fields
         )
     except ValueError as exc:
@@ -1100,7 +1128,7 @@ def _collect_board_quarantine_metrics(lines: list[str], container: str) -> None:
         (
             _metric("jobseek_crawler_quarantined_boards", quarantined),
             _metric("jobseek_crawler_quarantine_oldest_seconds", oldest_seconds),
-            _metric("jobseek_crawler_quarantine_active_postings", active_postings),
+            _metric("jobseek_crawler_quarantine_boards_with_active_postings", boards_with_postings),
             _metric("jobseek_crawler_board_recoveries_total", recoveries),
         )
     )
@@ -1137,22 +1165,43 @@ def _collect_board_gone_metrics(lines: list[str], container: str) -> None:
 
 
 def _collect_phantom_active_metrics(lines: list[str], container: str) -> None:
-    """Expose active postings that no terminal board can refresh."""
+    """Count terminal boards with at least one active posting."""
 
-    fields = _postgresql_query(container, PHANTOM_ACTIVE_STATS_SQL).split("\t")
-    if len(fields) != 3:
-        raise ProbeError("phantom-active statistics query returned an unexpected shape")
     try:
-        boards, postings, oldest_seconds = (float(value) for value in fields)
+        boards = int(_postgresql_query(container, PHANTOM_ACTIVE_STATS_SQL))
     except ValueError as exc:
-        raise ProbeError("phantom-active statistics query returned a non-numeric value") from exc
-    lines.extend(
-        (
-            _metric("jobseek_crawler_phantom_active_boards", boards),
-            _metric("jobseek_crawler_phantom_active_postings", postings),
-            _metric("jobseek_crawler_phantom_active_oldest_seconds", oldest_seconds),
-        )
-    )
+        raise ProbeError("phantom-active statistics query returned an invalid count") from exc
+    lines.append(_metric("jobseek_crawler_phantom_active_boards", boards))
+
+
+def _collect_postgresql_board_integrity_metrics(
+    lines: list[str], state_dir: Path, *, now: float
+) -> None:
+    """Refresh board-level results independently of core readiness probes."""
+    cache = state_dir / "postgresql-board-health.prom"
+    try:
+        age = now - cache.stat().st_mtime
+        if 0 <= age < POSTGRES_BOARD_INTEGRITY_REFRESH_SECONDS:
+            cached = cache.read_text(encoding="utf-8").splitlines()
+            if cached:
+                lines.extend(cached)
+                return
+    except FileNotFoundError:
+        pass
+
+    attempt = state_dir / "postgresql-board-health-attempt.json"
+    last_attempt = _load_cursor(attempt, now=now).get("postgresql", 0)
+    if last_attempt and now - last_attempt < POSTGRES_BOARD_INTEGRITY_REFRESH_SECONDS:
+        raise ProbeError("PostgreSQL board-integrity snapshot unavailable after failed refresh")
+
+    # Persist the attempt before the SQL so a failed run cannot retry on every tick.
+    _write_cursor(attempt, {"postgresql": now})
+    fresh: list[str] = []
+    _collect_board_quarantine_metrics(fresh, "postgres")
+    _collect_phantom_active_metrics(fresh, "postgres")
+    fresh.append(_metric("jobseek_crawler_board_integrity_snapshot_unixtime", int(now)))
+    _atomic_write(cache, "\n".join(fresh) + "\n")
+    lines.extend(fresh)
 
 
 def _collect_postgresql_shared_memory_metrics(lines: list[str], container: str) -> None:
@@ -1285,9 +1334,7 @@ def _collect_postgresql_metrics(lines: list[str], container: str = "postgres") -
                 "PostgreSQL connection owner query returned a non-numeric value"
             ) from exc
 
-    _collect_board_quarantine_metrics(lines, container)
     _collect_board_gone_metrics(lines, container)
-    _collect_phantom_active_metrics(lines, container)
 
     schema_columns = _postgresql_query(container, RECONCILIATION_SCHEMA_SQL)
     schema_ready = int(schema_columns == "2")
@@ -1684,7 +1731,15 @@ def collect(
         ("alloy", lambda: _collect_alloy_metrics(role, lines)),
     ]
     if role == "postgresql":
-        probes.append(("postgresql", lambda: _collect_postgresql_metrics(lines)))
+        probes.extend(
+            (
+                ("postgresql", lambda: _collect_postgresql_metrics(lines)),
+                (
+                    "postgresql-board-integrity",
+                    lambda: _collect_postgresql_board_integrity_metrics(lines, state_dir, now=now),
+                ),
+            )
+        )
     elif role == "typesense":
         probes.extend(
             (
@@ -1776,11 +1831,21 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--textfile", type=Path, default=DEFAULT_TEXTFILE)
     parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
     parser.add_argument("--backup-status-dir", type=Path, default=DEFAULT_BACKUP_STATUS_DIR)
+    parser.add_argument("--wait-for-postgresql-sampler", action="store_true")
     return parser
 
 
 def main() -> int:
-    args = _build_parser().parse_args()
+    parser = _build_parser()
+    args = parser.parse_args()
+    if args.wait_for_postgresql_sampler:
+        if args.role != "postgresql":
+            parser.error("--wait-for-postgresql-sampler requires --role postgresql")
+        try:
+            _wait_for_postgresql_sampler()
+        except ProbeError as exc:
+            parser.exit(1, f"PostgreSQL sampler quiescence failed: {_redact(str(exc))}\n")
+        return 0
     return (
         0
         if collect(

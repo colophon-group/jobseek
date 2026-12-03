@@ -21,7 +21,7 @@ import (
 	"unicode/utf8"
 )
 
-const defaultManifestURL = "https://storage.stapply.ai/jobhive/v1/manifest.json"
+const defaultManifestURL = "https://storage.stapply.ai/jobs/v1/manifest.json"
 const manifestLimit int64 = 2 * 1024 * 1024
 const inventoryLimit int64 = 64 * 1024 * 1024
 
@@ -96,7 +96,9 @@ func trustedArtifactURL(value string) error {
 	if e != nil {
 		return e
 	}
-	if strings.ToLower(u.Scheme) != "https" || !strings.EqualFold(u.Hostname(), "storage.stapply.ai") || u.User != nil || u.Fragment != "" || !inventoryHTTPSPort(u) || !strings.HasPrefix(u.EscapedPath(), "/jobhive/v1/") {
+	path := u.EscapedPath()
+	trustedPath := strings.HasPrefix(path, "/jobs/v1/") || strings.HasPrefix(path, "/jobhive/v1/")
+	if strings.ToLower(u.Scheme) != "https" || !strings.EqualFold(u.Hostname(), "storage.stapply.ai") || u.User != nil || u.Fragment != "" || !inventoryHTTPSPort(u) || !trustedPath {
 		return sourceError("untrusted artifact URL")
 	}
 	return nil

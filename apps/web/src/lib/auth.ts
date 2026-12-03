@@ -13,6 +13,7 @@ import { LOGGED_IN_COOKIE } from "@/lib/client-cookies";
 import { sql } from "drizzle-orm";
 import { usernameFromEmail, withRandomSuffix, isReservedUsername } from "@/lib/username";
 import { trustedAuthOrigins } from "@/lib/auth-trusted-origins";
+import { buildVerificationEmailUrl } from "@/lib/auth-return";
 import { productNewsSignupChoice } from "@/lib/product-news/policy";
 
 // Max age for the `logged_in` hint cookie. Tracks Better Auth's default
@@ -42,10 +43,10 @@ export const auth = betterAuth({
   emailVerification: {
     sendOnSignUp: true,
     autoSignInAfterVerification: true,
-    sendVerificationEmail: async ({ user, token }, request) => {
+    sendVerificationEmail: async ({ user, token, url }, request) => {
       const locale = localeFromRequest(request);
       const base = process.env.BETTER_AUTH_URL ?? "http://localhost:3000";
-      const verifyUrl = `${base}/${locale}/verify-email?token=${token}`;
+      const verifyUrl = buildVerificationEmailUrl(base, locale, token, url);
       await sendVerificationEmail(user.email, verifyUrl, locale);
     },
   },
