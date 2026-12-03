@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   searchHits: [] as unknown[],
   searchRequests: [] as Record<string, unknown>[],
   getSearchClient: vi.fn(),
+  fetchTechnologyFilterSlugs: vi.fn(),
 }));
 
 vi.mock("../typesense-client", () => ({
@@ -15,6 +16,10 @@ vi.mock("../typesense-client", () => ({
 
 vi.mock("../typesense-retry", () => ({
   withTypesenseRetry: (fn: () => Promise<unknown>) => fn(),
+}));
+
+vi.mock("../typesense-taxonomy", () => ({
+  fetchTechnologyFilterSlugs: mocks.fetchTechnologyFilterSlugs,
 }));
 
 import {
@@ -57,6 +62,7 @@ beforeEach(() => {
   mocks.documents.clear();
   mocks.searchHits = [posting];
   mocks.searchRequests = [];
+  mocks.fetchTechnologyFilterSlugs.mockReset().mockResolvedValue(new Map([[7, "typescript"]]));
   mocks.documents.set("job_posting/posting-1", posting);
   mocks.documents.set("company/company-1", {
     id: "company-1",
@@ -68,6 +74,7 @@ beforeEach(() => {
   mocks.documents.set("location/10", {
     id: "10",
     location_id: 10,
+    slug: "zurich-ch",
     name_en: "Zurich",
     name_de: "Zürich",
     type: "city",
@@ -146,6 +153,7 @@ describe("Typesense posting projection", () => {
       locations: [
         {
           id: 10,
+          slug: "zurich-ch",
           name: "Zürich",
           type: "onsite",
           geoType: "city",
@@ -162,6 +170,35 @@ describe("Typesense posting projection", () => {
       descriptionLocale: "de",
     });
     expect(mocks.documents.has("location/20")).toBe(false);
+    expect(mocks.fetchTechnologyFilterSlugs).not.toHaveBeenCalled();
+  });
+
+  it("adds canonical technology slugs for the web detail action and retains labels on lookup failure", async () => {
+    const detail = await fetchIndexedPostingDetail("posting-1", "de", { includeTechnologySlugs: true });
+
+    expect(mocks.fetchTechnologyFilterSlugs).toHaveBeenCalledWith([7, 8]);
+    expect(detail?.technologies).toEqual([
+      { id: 7, name: "TypeScript", slug: "typescript" },
+      { id: 8, name: "PostgreSQL" },
+    ]);
+
+    mocks.fetchTechnologyFilterSlugs.mockRejectedValueOnce(new Error("unavailable"));
+    const fallback = await fetchIndexedPostingDetail("posting-1", "de", { includeTechnologySlugs: true });
+
+    expect(fallback?.technologies).toEqual([
+      { id: 7, name: "TypeScript" },
+      { id: 8, name: "PostgreSQL" },
+    ]);
+  });
+
+  it("preserves the location name without inventing a filter slug when its document is unavailable", async () => {
+    mocks.documents.delete("location/10");
+
+    const detail = await fetchIndexedPostingDetail("posting-1", "en");
+
+    expect(detail?.locations).toEqual([
+      { id: 10, name: "Zurich", type: "onsite", geoType: "city" },
+    ]);
   });
 
   it("returns null when the posting document is unavailable", async () => {

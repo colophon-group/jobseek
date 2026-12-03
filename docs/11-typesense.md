@@ -49,8 +49,8 @@ The Vercel-hosted web app has no stable IPs, so it cannot be firewalled into the
 
 The server bootstrap key and five generated keys have separate owners and
 lifecycles. Values are stored only where their consumer needs them: protected
-GitHub environment secrets for CI/CD, root-only host files, protected Vercel
-environment variables for the web app, and ignored developer
+GitHub environment secrets for CI/CD, root-only host files and protected
+Hetzner web runtime configuration for the web app, and ignored developer
 `apps/crawler/.env.local` files when local access is required. They are never
 part of a Git branch.
 
@@ -73,13 +73,10 @@ minutes in the future. The search-only scope is identical for every visitor,
 so `/api/typesense-key` deliberately does not read session state; reintroducing
 an auth lookup would make a shared response vary per viewer and pull the auth,
 database, and Redis dependency graph into this hot Function. The endpoint
-returns the signed boundary in milliseconds. Vercel's CDN caches the shared
-response for 510 seconds with a hard `max-age` freshness boundary, leaving 90
-seconds before key expiry, while the browser refreshes 30 seconds early. A
-valid response is also kept in
-`localStorage` until that refresh boundary so reloads and new tabs do not mint
-another key. The scoped child is short-lived and the parent key never leaves
-the server.
+returns the signed boundary in milliseconds. The browser refreshes 30 seconds
+before expiry and keeps a valid response in `localStorage` until that boundary,
+so reloads and new tabs do not mint another key. The scoped child is short-lived
+and the parent key never leaves the server.
 
 ### Browser parent-key rotation
 
@@ -88,8 +85,8 @@ and on the normal credential-rotation schedule:
 
 1. Create a generated parent with the sole action `documents:search`, exactly
    the six collections above, and an expiry later than any scoped child expiry.
-2. Replace the protected Vercel `TYPESENSE_BROWSER_PARENT_KEY` value and deploy
-   the web app.
+2. Replace `TYPESENSE_BROWSER_PARENT_KEY` in the protected Hetzner web runtime
+   configuration and deploy the web origin through its stage and activate workflow.
 3. Fetch `/api/typesense-key`, decode its scoped payload to confirm
    `expires_at`, and perform a browser-path search with the new child key.
 4. Delete the old parent in Typesense. Confirm a child captured from the old
@@ -531,6 +528,23 @@ cleanup; cleanup fails closed if any unbucketed ID still exists locally. No
 Typesense restart, collection rebuild, or search downtime is required. The
 design rationale and exact bounded contract are in
 [`03-crawler-architecture.md`](03-crawler-architecture.md#payload-comparison-design).
+
+### Live search cache trial
+
+The protected [Typesense host workflow](../.github/workflows/deploy-typesense-host.yml)
+supports `reduce-search-cache` and `restore-search-cache`. These set the
+running 27.1 response cache to 256 and 1,000 entries respectively via the
+loopback configuration API. The action requires a healthy service with the
+reviewed image, the default startup capacity, and no pending backup contract.
+It verifies health and the same container/process generation after the request.
+Either action expires at the next process restart. Snapshot and deployment
+state remain under their existing locks.
+
+Record process RSS, allocator allocated and active memory, cgroup peak and
+OOM events, search latency, and exporter lag before and after the change.
+Compare during representative search and import traffic. Restore the default
+if search latency regresses. A successful configuration acknowledgement and
+short health sample do not establish that the memory incident is resolved.
 
 ## Web App Integration
 

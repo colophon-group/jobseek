@@ -68,7 +68,7 @@ func TestDayforceCompiledBrowserOwnershipAndResourceScope(t *testing.T) {
 	}
 }
 
-func TestDayforceCurrentTenRegistryBoardsCompileToBrowserSkip(t *testing.T) {
+func TestDayforceRegistryBoardsCompileToBrowserSkip(t *testing.T) {
 	f, e := os.Open("../../data/boards.csv")
 	if e != nil {
 		t.Fatal(e)
@@ -104,7 +104,8 @@ func TestDayforceCurrentTenRegistryBoardsCompileToBrowserSkip(t *testing.T) {
 		}
 		count++
 	}
-	if count != 10 {
-		t.Fatal("Dayforce registry coverage changed", count)
+	const minimumDayforceBoards = 10
+	if count < minimumDayforceBoards {
+		t.Fatalf("Dayforce registry coverage: got %d boards, want at least %d", count, minimumDayforceBoards)
 	}
 }

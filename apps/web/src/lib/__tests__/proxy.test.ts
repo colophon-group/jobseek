@@ -162,6 +162,13 @@ describe("proxy", () => {
     expect(redirectedPathname()).toBe("/en");
   });
 
+  it.each([
+    "/_vercel/insights/script.js",
+    "/_vercel/speed-insights/script.js",
+  ])("leaves the Vercel script path %s unlocalized", (url) => {
+    expect(unstable_doesMiddlewareMatch({ config, url })).toBe(false);
+  });
+
   it("preserves an unknown dotted path when adding the locale", () => {
     proxy(createRequest("/does-not-exist.png"));
     expect(redirectedPathname()).toBe("/en/does-not-exist.png");

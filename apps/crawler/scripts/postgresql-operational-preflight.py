@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import time
 import urllib.error
@@ -12,22 +13,27 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+DATA_VOLUME = (
+    'job="integrations/unix",host_role="postgresql",fstype="xfs",'
+    'mountpoint="/mnt/HC_Volume_105256309"'
+)
+BACKUP_REPOSITORY = (
+    'job="integrations/unix",host_role="postgresql",fstype="cifs",'
+    'mountpoint="/mnt/jobseek-postgresql-backups"'
+)
+
 QUERIES = {
     "sampler_age_seconds": (
         'time() - max(jobseek_host_observability_last_collect_unixtime{host_role="postgresql"})'
     ),
     "ready": 'max(jobseek_postgresql_ready{host_role="postgresql"})',
     "data_free_ratio": (
-        'max(node_filesystem_avail_bytes{job="integrations/unix",host_role="postgresql",'
-        'fstype="xfs",mountpoint=~"/mnt/.*"}) / '
-        'max(node_filesystem_size_bytes{job="integrations/unix",host_role="postgresql",'
-        'fstype="xfs",mountpoint=~"/mnt/.*"})'
+        f"node_filesystem_avail_bytes{{{DATA_VOLUME}}} / "
+        f"node_filesystem_size_bytes{{{DATA_VOLUME}}}"
     ),
     "repository_free_ratio": (
-        'max(node_filesystem_avail_bytes{job="integrations/unix",host_role="postgresql",'
-        'fstype="cifs",mountpoint=~"/mnt/.*"}) / '
-        'max(node_filesystem_size_bytes{job="integrations/unix",host_role="postgresql",'
-        'fstype="cifs",mountpoint=~"/mnt/.*"})'
+        f"node_filesystem_avail_bytes{{{BACKUP_REPOSITORY}}} / "
+        f"node_filesystem_size_bytes{{{BACKUP_REPOSITORY}}}"
     ),
     "emergency_reserve_bytes": (
         'max(jobseek_postgresql_emergency_reserve_bytes{host_role="postgresql"})'
@@ -65,14 +71,23 @@ def _query_base(remote_write_url: str) -> str:
 def _scalar(payload: dict[str, Any], name: str) -> float:
     try:
         rows = payload["data"]["result"]
-        if payload.get("status") != "success" or len(rows) != 1:
-            raise PreflightError(f"{name} did not return exactly one result")
-        return float(rows[0]["value"][1])
+        if payload.get("status") != "success" or not isinstance(rows, list):
+            raise PreflightError(f"PostgreSQL telemetry {name} returned an invalid response")
+        if len(rows) != 1:
+            raise PreflightError(
+                f"PostgreSQL telemetry {name} returned {len(rows)} results, expected one"
+            )
+        sample = rows[0]["value"]
+        if not isinstance(sample, list) or len(sample) != 2:
+            raise PreflightError(f"PostgreSQL telemetry {name} returned an invalid scalar")
+        return float(sample[1])
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise PreflightError(f"{name} returned an invalid result") from exc
 
 
 def validate(values: dict[str, float]) -> None:
+    if any(name not in values or not math.isfinite(values[name]) for name in QUERIES):
+        raise PreflightError("PostgreSQL telemetry missing or non-finite")
     if not 0 <= values["sampler_age_seconds"] <= MAX_SAMPLER_AGE_SECONDS:
         raise PreflightError("PostgreSQL host telemetry is stale")
     if values["ready"] != 1:

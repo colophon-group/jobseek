@@ -21,9 +21,9 @@ from src.ats_inventory.compat import COMPATIBILITY
 from src.ats_inventory.locking import exclusive_run_lock
 from src.ats_inventory.models import Coverage, InventoryRow, InventorySnapshot
 
-DEFAULT_MANIFEST_URL = "https://storage.stapply.ai/jobhive/v1/manifest.json"
+DEFAULT_MANIFEST_URL = "https://storage.stapply.ai/jobs/v1/manifest.json"
 _TRUSTED_HOST = "storage.stapply.ai"
-_TRUSTED_PATH_PREFIX = "/jobhive/v1/"
+_TRUSTED_PATH_PREFIXES = ("/jobs/v1/", "/jobhive/v1/")
 _MANIFEST_LIMIT = 2 * 1024 * 1024
 _INVENTORY_LIMIT = 64 * 1024 * 1024
 _FAMILY_RE = re.compile(r"^[a-z0-9][a-z0-9_]{0,63}$")
@@ -750,7 +750,7 @@ def _assert_trusted_artifact_url(url: str) -> None:
         or parsed.username is not None
         or parsed.password is not None
         or parsed.fragment
-        or not parsed.path.startswith(_TRUSTED_PATH_PREFIX)
+        or not parsed.path.startswith(_TRUSTED_PATH_PREFIXES)
     ):
         raise SourceValidationError(f"untrusted artifact URL: {url!r}")
 

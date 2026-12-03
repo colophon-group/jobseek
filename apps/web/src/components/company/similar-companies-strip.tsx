@@ -124,12 +124,14 @@ export function SimilarCompaniesStrip({
               />
             ))}
             {hasMore && (
-              <InfiniteScrollSentinel
-                sentinelRef={sentinelRef}
-                isLoading={isLoading}
-                size="sm"
-                orientation="horizontal"
-              />
+              <li className="shrink-0">
+                <InfiniteScrollSentinel
+                  sentinelRef={sentinelRef}
+                  isLoading={isLoading}
+                  size="sm"
+                  orientation="horizontal"
+                />
+              </li>
             )}
             {!hasMore && truncated && <SignInPromptCard />}
           </ul>

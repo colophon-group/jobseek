@@ -2,6 +2,7 @@
 
 import { Trans } from "@lingui/react/macro";
 import { ChevronDown } from "lucide-react";
+import { ArticleJumpLink } from "@/components/blog/ArticleJumpLink";
 import { eyebrowClass, sectionHeadingClass } from "@/lib/styles";
 import { siteConfig } from "@/content/config";
 
@@ -21,7 +22,7 @@ function FaqItem({ item }: { item: FaqItem }) {
         <ChevronDown
           size={18}
           aria-hidden="true"
-          className="shrink-0 transition-transform group-open:rotate-180"
+          className="shrink-0 transition-transform group-open:rotate-180 motion-reduce:transition-none"
         />
       </summary>
       <p className="pb-5 leading-7 text-muted">{item.a}</p>
@@ -49,7 +50,15 @@ export function FaqContent({ sections }: { sections: FaqSection[] }) {
         </div>
 
         <div className="mt-8 flex flex-wrap justify-center gap-2">
-          {sections.map(section => <a key={section.id} href={`#${section.id}`} className="rounded-full border border-border-soft px-3 py-2 text-sm transition-colors hover:bg-border-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{section.title}</a>)}
+          {sections.map(section => (
+            <ArticleJumpLink
+              key={section.id}
+              href={`#${section.id}`}
+              className="rounded-full border border-border-soft px-3 py-2 text-sm transition-colors hover:bg-border-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              {section.title}
+            </ArticleJumpLink>
+          ))}
         </div>
         <div className="mt-10 space-y-10">
           {sections.map(section => <section key={section.id} aria-labelledby={section.id}>

@@ -187,6 +187,7 @@ restore_previous() {
   set +e
   log "deployment failed; restoring previous observability surface"
   systemctl stop jobseek-alloy.service jobseek-host-observability.timer \
+    jobseek-host-observability.service \
     jobseek-docker-gc.timer jobseek-docker-gc.service \
     >/dev/null 2>&1
   systemctl disable jobseek-alloy.service jobseek-host-observability.timer jobseek-docker-gc.timer \
@@ -277,10 +278,19 @@ docker_gc_timer_is_scheduled() {
 }
 
 install_surface() {
-  local service_load_state timer_load_state unit
+  local service_load_state timer_load_state unit load_state
 
-  # Quiesce the collector before replacing its executable or unit. The
-  # collector separately shares the crawler deploy mutation lock at runtime.
+  # A systemctl start against an in-flight sampler inherits that invocation's
+  # result, even after the executable has been replaced.
+  for unit in jobseek-host-observability.timer jobseek-host-observability.service; do
+    load_state="$(systemctl show --property=LoadState --value "$unit")" ||
+      fail "could not classify the existing observability unit: $unit"
+    if [[ "$load_state" != not-found ]]; then
+      systemctl stop "$unit"
+    fi
+  done
+
+  # The Docker GC collector separately shares the crawler mutation lock.
   timer_load_state="$(
     systemctl show --property=LoadState --value jobseek-docker-gc.timer
   )" || fail "could not classify the existing Docker GC timer"
@@ -316,15 +326,8 @@ install_surface() {
   systemctl daemon-reload
   systemd-analyze verify "${UNITS[@]/#//etc/systemd/system/}"
 
-  systemctl enable --now jobseek-docker-gc.timer
-  systemctl start jobseek-host-observability.service
-  systemctl enable --now jobseek-host-observability.timer
   systemctl enable jobseek-alloy.service
   systemctl restart jobseek-alloy.service
-  systemctl is-active --quiet jobseek-host-observability.timer
-  systemctl is-active --quiet jobseek-docker-gc.timer
-  docker_gc_timer_is_scheduled ||
-    fail "Docker GC timer is active without a finite next trigger"
 
   local ready=0
   for _ in {1..20}; do
@@ -338,6 +341,16 @@ install_surface() {
     sleep 1
   done
   [[ "$ready" -eq 1 ]] || fail "Alloy did not become ready on loopback"
+
+  if [[ "$ROLE" == postgresql ]]; then
+    "$SAMPLER" --role postgresql --wait-for-postgresql-sampler
+  fi
+  systemctl start jobseek-host-observability.service
+  systemctl enable --now jobseek-host-observability.timer jobseek-docker-gc.timer
+  systemctl is-active --quiet jobseek-host-observability.timer
+  systemctl is-active --quiet jobseek-docker-gc.timer
+  docker_gc_timer_is_scheduled ||
+    fail "Docker GC timer is active without a finite next trigger"
 
   if [[ -n "$DEPLOY_SHA" ]]; then
     printf '%s\n' "$DEPLOY_SHA" >"${STATE_ROOT}/deployed-sha.tmp"

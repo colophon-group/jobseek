@@ -6,6 +6,7 @@ import { Trans } from "@lingui/react/macro";
 import { useLingui } from "@lingui/react/macro";
 import { authClient } from "@/lib/auth-client";
 import { useLocalePath } from "@/lib/useLocalePath";
+import { normalizeAuthReturnPath, withAuthReturnPath } from "@/lib/auth-return";
 import { AuthShell } from "@/components/AuthShell";
 import { Button } from "@/components/ui/Button";
 import { ErrorAlert } from "@/components/ui/ErrorAlert";
@@ -16,6 +17,7 @@ export default function VerifyEmailPage() {
   const { t } = useLingui();
   const lp = useLocalePath();
   const token = searchParams.get("token");
+  const requestedReturnPath = normalizeAuthReturnPath(searchParams.get("next"));
   const [status, setStatus] = useState<"loading" | "success" | "error">("loading");
   const [error, setError] = useState("");
   const calledRef = useRef(false);
@@ -64,7 +66,7 @@ export default function VerifyEmailPage() {
             </Trans>
           </h1>
           <ErrorAlert message={error} focusOnRender />
-          <Button href={lp("/sign-in")} prefetch={false} className="mt-4">
+          <Button href={withAuthReturnPath(lp("/sign-in"), requestedReturnPath)} prefetch={false} className="mt-4">
             <Trans id="auth.verify.error.backToSignIn" comment="Link back to sign-in after failed verification">
               Back to sign in
             </Trans>
@@ -88,7 +90,7 @@ export default function VerifyEmailPage() {
             Your email has been verified.
           </Trans>
         </p>
-        <Button href={lp("/explore")} prefetch={false} className="mt-4">
+        <Button href={requestedReturnPath ?? lp("/explore")} prefetch={false} className="mt-4">
           <Trans id="auth.verify.success.continue" comment="Button to continue to app after verification">
             Continue
           </Trans>

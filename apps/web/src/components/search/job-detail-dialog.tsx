@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { BarChart3, CalendarDays, ChevronDown, ChevronUp, Clock, Code2, DollarSign, MapPin, X } from "lucide-react";
 import { CompanyIcon } from "@/components/CompanyIcon";
@@ -16,6 +16,7 @@ import { sanitizeJobHtml } from "@/lib/sanitize";
 import { withUtmSource } from "@/lib/utm";
 import { ScrollFade } from "@/components/ui/scroll-fade";
 import { usePostingDetail } from "@/lib/use-posting-detail";
+import { useMobileDetailBreakpoint } from "./use-mobile-detail-breakpoint";
 
 import { InterviewList } from "@/components/my-jobs/interview-list";
 import { reconcileInterviewMutation } from "@/components/my-jobs/reconcile-interview-mutation";
@@ -38,23 +39,68 @@ const DETAIL_DESCRIPTION_SKELETON_LINES = [
 interface JobDetailPanelProps {
   postingId: string | null;
   onClose: () => void;
+  mobile?: boolean;
 }
 
-export function JobDetailPanel({ postingId, onClose }: JobDetailPanelProps) {
+export function JobDetailPanel({ postingId, onClose, mobile = false }: JobDetailPanelProps) {
+  const isMobile = useMobileDetailBreakpoint();
+  if (postingId == null || isMobile !== mobile) return null;
+  return <JobDetailPanelContent postingId={postingId} onClose={onClose} mobile={mobile} />;
+}
+
+function JobDetailPanelContent({
+  postingId,
+  onClose,
+  mobile,
+}: { postingId: string; onClose: () => void; mobile: boolean }) {
   const { t } = useLingui();
   const { detail, loading, error, descriptionLoaded } = usePostingDetail(postingId);
+  const headingId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
 
-  if (!postingId) return null;
+  useLayoutEffect(() => {
+    if (mobile) return;
+    const activeElement = document.activeElement;
+    if (
+      activeElement instanceof HTMLElement &&
+      activeElement !== document.body &&
+      !panelRef.current?.contains(activeElement)
+    ) {
+      openerRef.current = activeElement;
+    }
+    closeButtonRef.current?.focus({ preventScroll: true });
+  }, [mobile, postingId]);
+
+  function dismiss() {
+    onClose();
+    if (!mobile && openerRef.current?.isConnected) {
+      openerRef.current.focus({ preventScroll: true });
+    }
+  }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden rounded-md border border-divider bg-surface">
+    <div
+      ref={panelRef}
+      role={mobile ? undefined : "region"}
+      aria-labelledby={mobile ? undefined : headingId}
+      className="flex h-full flex-col overflow-hidden rounded-md border border-divider bg-surface"
+      onKeyDown={mobile ? undefined : (event) => {
+        if (event.key !== "Escape" || event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return;
+        event.preventDefault();
+        dismiss();
+      }}
+    >
       {/* Header */}
       <div className="flex shrink-0 items-center justify-between border-b border-divider px-4 py-2.5">
-        <span className="text-xs font-semibold uppercase tracking-wide text-muted">
+        <span id={headingId} className="text-xs font-semibold uppercase tracking-wide text-muted">
           <Trans id="search.detail.title" comment="Job detail panel title">Job Details</Trans>
         </span>
         <button
-          onClick={onClose}
+          ref={closeButtonRef}
+          type="button"
+          onClick={dismiss}
           className="rounded p-1 text-muted hover:bg-border-soft hover:text-foreground"
           aria-label={t({ id: "search.detail.close", comment: "Aria label for job detail panel close button", message: "Close job details" })}
         >
@@ -246,7 +292,16 @@ function DetailContent({ detail, descriptionLoaded }: { detail: PostingDetail; d
 
       {/* Locations */}
       {detail.locations.length > 0 && (
-        <LocationList locations={detail.locations} onClickLocation={pageActions ? (loc) => pageActions.addLocation({ id: loc.id, name: loc.name, slug: "", type: (loc.geoType ?? "city") as "city" | "region" | "country" | "macro", parentName: loc.parentName ?? null }) : undefined} />
+        <LocationList
+          locations={detail.locations}
+          onClickLocation={pageActions ? (loc, slug) => pageActions.addLocation({
+            id: loc.id,
+            name: loc.name,
+            slug,
+            type: (loc.geoType ?? "city") as "city" | "region" | "country" | "macro",
+            parentName: loc.parentName ?? null,
+          }) : undefined}
+        />
       )}
 
       {/* Extracted details (collapsed) */}
@@ -261,7 +316,7 @@ function DetailContent({ detail, descriptionLoaded }: { detail: PostingDetail; d
             <Trans id="search.detail.applicationTracker" comment="Application tracker section heading in job detail">Application tracker</Trans>
           </p>
           {!interviewsLoaded ? (
-            <div className="animate-pulse space-y-2">
+            <div className="motion-safe:animate-pulse space-y-2">
               <div className="flex gap-1">
                 {TRACKING_SKELETON_CHIPS.map((slot) => (
                   <div key={slot} className="h-5 w-16 rounded-full bg-border-soft" />
@@ -290,17 +345,17 @@ function DetailContent({ detail, descriptionLoaded }: { detail: PostingDetail; d
         <>
           {!detail.technologies.length && !savedJobId && <hr className="border-divider" />}
           <div
-            className="job-description max-w-none text-sm leading-relaxed"
+            className="job-description max-w-none text-sm leading-relaxed [overflow-wrap:anywhere]"
             dangerouslySetInnerHTML={{ __html: sanitizeJobHtml(detail.descriptionHtml) }}
           />
         </>
       ) : !descriptionLoaded && detail.descriptionUrl ? (
         <div className="space-y-2 py-4">
-          <div className="h-3 w-full animate-pulse rounded bg-border-soft" />
-          <div className="h-3 w-5/6 animate-pulse rounded bg-border-soft" />
-          <div className="h-3 w-4/6 animate-pulse rounded bg-border-soft" />
-          <div className="h-3 w-full animate-pulse rounded bg-border-soft" />
-          <div className="h-3 w-3/4 animate-pulse rounded bg-border-soft" />
+          <div className="h-3 w-full motion-safe:animate-pulse rounded bg-border-soft" />
+          <div className="h-3 w-5/6 motion-safe:animate-pulse rounded bg-border-soft" />
+          <div className="h-3 w-4/6 motion-safe:animate-pulse rounded bg-border-soft" />
+          <div className="h-3 w-full motion-safe:animate-pulse rounded bg-border-soft" />
+          <div className="h-3 w-3/4 motion-safe:animate-pulse rounded bg-border-soft" />
         </div>
       ) : null}
     </div>
@@ -310,8 +365,15 @@ function DetailContent({ detail, descriptionLoaded }: { detail: PostingDetail; d
 
 const LOCATIONS_COLLAPSED = 3;
 
-function LocationList({ locations, onClickLocation }: { locations: PostingDetail["locations"]; onClickLocation?: (loc: PostingDetail["locations"][number]) => void }) {
+function LocationList({
+  locations,
+  onClickLocation,
+}: {
+  locations: PostingDetail["locations"];
+  onClickLocation?: (loc: PostingDetail["locations"][number], slug: string) => void;
+}) {
   const [expanded, setExpanded] = useState(false);
+  const listId = useId();
   const { t } = useLingui();
   const filterByPrefix = t({ id: "search.detail.filterByPrefix", comment: "Tooltip prefix for clickable filter pills, followed by the value name", message: "Filter by" });
   const collapsible = locations.length > LOCATIONS_COLLAPSED;
@@ -327,42 +389,46 @@ function LocationList({ locations, onClickLocation }: { locations: PostingDetail
       <p className="text-[10px] font-medium uppercase tracking-wider text-muted">
         <Trans id="search.detail.locations" comment="Locations heading in job detail">Locations</Trans>
       </p>
-      <ul className="space-y-0.5">
-        {visible.map((loc) => (
-          <li key={loc.id} className="flex items-center gap-1.5 text-sm">
-            <MapPin size={12} className="shrink-0 text-muted" />
-            {onClickLocation ? (
-              <Tooltip.Root>
-                <Tooltip.Trigger asChild>
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => onClickLocation(loc)}
-                    onKeyDown={(e) => { if (e.key === "Enter") onClickLocation(loc); }}
-                    className="cursor-pointer rounded px-0.5 transition-colors hover:text-primary hover:underline"
-                  >
-                    {formatLocation(loc)}
-                  </span>
-                </Tooltip.Trigger>
-                <Tooltip.Portal>
-                  <Tooltip.Content className={tooltipClass} sideOffset={6}>
-                    {filterByPrefix} {loc.name}
-                  </Tooltip.Content>
-                </Tooltip.Portal>
-              </Tooltip.Root>
-            ) : (
-              <span>{formatLocation(loc)}</span>
-            )}
-            {loc.type !== "onsite" && (
-              <span className="rounded bg-border-soft px-1.5 py-0.5 text-[10px] capitalize text-muted">
-                {loc.type}
-              </span>
-            )}
-          </li>
-        ))}
+      <ul id={listId} className="space-y-0.5">
+        {visible.map((loc) => {
+          const slug = loc.slug;
+          return (
+            <li key={loc.id} className="flex items-center gap-1.5 text-sm">
+              <MapPin size={12} className="shrink-0 text-muted" />
+              {onClickLocation && slug ? (
+                <Tooltip.Root>
+                  <Tooltip.Trigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => onClickLocation(loc, slug)}
+                      className="cursor-pointer rounded px-0.5 text-left transition-colors hover:text-primary hover:underline"
+                    >
+                      {formatLocation(loc)}
+                    </button>
+                  </Tooltip.Trigger>
+                  <Tooltip.Portal>
+                    <Tooltip.Content className={tooltipClass} sideOffset={6}>
+                      {filterByPrefix} {loc.name}
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                </Tooltip.Root>
+              ) : (
+                <span>{formatLocation(loc)}</span>
+              )}
+              {loc.type !== "onsite" && (
+                <span className="rounded bg-border-soft px-1.5 py-0.5 text-[10px] capitalize text-muted">
+                  {loc.type}
+                </span>
+              )}
+            </li>
+          );
+        })}
       </ul>
       {collapsible && (
         <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={listId}
           onClick={() => setExpanded((v) => !v)}
           className="flex cursor-pointer items-center gap-1 text-xs text-muted transition-colors hover:text-foreground"
         >
@@ -386,16 +452,20 @@ function ExtractedDetails({
   technologies,
   onAddTechnology,
 }: {
-  technologies: { id: number; name: string }[];
+  technologies: PostingDetail["technologies"];
   onAddTechnology?: (tech: { id: number; slug: string; name: string }) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
   const { t } = useLingui();
   const filterByPrefix = t({ id: "search.detail.filterByPrefix", comment: "Tooltip prefix for clickable filter pills, followed by the value name", message: "Filter by" });
 
   return (
     <div className="rounded-md border border-divider bg-surface-alt/50 px-3 py-2">
       <button
+        type="button"
+        aria-expanded={expanded}
+        aria-controls={expanded ? detailsId : undefined}
         onClick={() => setExpanded((v) => !v)}
         className="flex cursor-pointer items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-muted transition-colors hover:text-foreground"
       >
@@ -405,7 +475,7 @@ function ExtractedDetails({
         </Trans>
       </button>
       {expanded && (
-        <div className="mt-2 space-y-2">
+        <div id={detailsId} className="mt-2 space-y-2">
           {technologies.length > 0 && (
             <div>
               <p className="mb-1 flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-muted">
@@ -416,23 +486,22 @@ function ExtractedDetails({
               </p>
               <div className="flex flex-wrap gap-1">
                 {technologies.map((tech) => {
-                  const slug = tech.name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-                  const tag = (
-                    <span
-                      key={tech.id}
-                      role={onAddTechnology ? "button" : undefined}
-                      tabIndex={onAddTechnology ? 0 : undefined}
-                      onClick={onAddTechnology ? () => onAddTechnology({ id: tech.id, slug, name: tech.name }) : undefined}
-                      onKeyDown={onAddTechnology ? (e) => { if (e.key === "Enter") onAddTechnology({ id: tech.id, slug, name: tech.name }); } : undefined}
-                      className={`rounded bg-border-soft px-1.5 py-0.5 text-[11px] text-muted ${onAddTechnology ? "cursor-pointer transition-colors hover:bg-primary/10 hover:text-primary" : ""}`}
-                    >
-                      {tech.name}
-                    </span>
-                  );
-                  if (!onAddTechnology) return tag;
+                  const { slug } = tech;
+                  const tagClass = "rounded bg-border-soft px-1.5 py-0.5 text-[11px] text-muted";
+                  if (!onAddTechnology || !slug) {
+                    return <span key={tech.id} className={tagClass}>{tech.name}</span>;
+                  }
                   return (
                     <Tooltip.Root key={tech.id}>
-                      <Tooltip.Trigger asChild>{tag}</Tooltip.Trigger>
+                      <Tooltip.Trigger asChild>
+                        <button
+                          type="button"
+                          className={`${tagClass} cursor-pointer transition-colors hover:bg-primary/10 hover:text-primary`}
+                          onClick={() => onAddTechnology({ id: tech.id, slug, name: tech.name })}
+                        >
+                          {tech.name}
+                        </button>
+                      </Tooltip.Trigger>
                       <Tooltip.Portal>
                         <Tooltip.Content className={tooltipClass} sideOffset={6}>
                           {filterByPrefix} {tech.name}
@@ -520,7 +589,7 @@ function DetailSkeleton() {
       role="status"
       aria-busy="true"
       aria-live="polite"
-      className="animate-pulse space-y-4"
+      className="motion-safe:animate-pulse space-y-4"
     >
       <span className="sr-only">
         <Trans
@@ -568,24 +637,27 @@ function FilterPill({
   capitalize?: boolean;
   onClick?: () => void;
 }) {
-  const pill = (
-    <span
-      role={onClick ? "button" : undefined}
-      tabIndex={onClick ? 0 : undefined}
-      onClick={onClick}
-      onKeyDown={onClick ? (e) => { if (e.key === "Enter") onClick(); } : undefined}
-      className={`inline-flex items-center gap-1 rounded-full bg-border-soft px-2 py-0.5 text-[11px] text-muted ${onClick ? "cursor-pointer transition-colors hover:bg-primary/10 hover:text-primary active:bg-primary/15" : ""} ${capitalize ? "capitalize" : ""}`}
-    >
+  const pillClass = `inline-flex items-center gap-1 rounded-full bg-border-soft px-2 py-0.5 text-[11px] text-muted ${capitalize ? "capitalize" : ""}`;
+  const contents = (
+    <>
       <span className="shrink-0">{icon}</span>
       {label}
-    </span>
+    </>
   );
 
-  if (!onClick) return pill;
+  if (!onClick) return <span className={pillClass}>{contents}</span>;
 
   return (
     <Tooltip.Root>
-      <Tooltip.Trigger asChild>{pill}</Tooltip.Trigger>
+      <Tooltip.Trigger asChild>
+        <button
+          type="button"
+          className={`${pillClass} cursor-pointer transition-colors hover:bg-primary/10 hover:text-primary active:bg-primary/15`}
+          onClick={onClick}
+        >
+          {contents}
+        </button>
+      </Tooltip.Trigger>
       <Tooltip.Portal>
         <Tooltip.Content className={tooltipClass} sideOffset={6}>
           {tooltip}

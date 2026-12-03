@@ -389,6 +389,51 @@ async function smokeDiscoveryRoute(route: string, expectedStatus: number) {
   console.log(`smoke ok ${route} ${expectedStatus}`);
 }
 
+async function smokeNarrowLayout(browser: Browser) {
+  const page = await browser.newPage({
+    viewport: { width: 320, height: 568 },
+    reducedMotion: "reduce",
+  });
+  let check = "reset password control";
+  try {
+    await page.goto(`${baseUrl}/en/forgot-password`);
+    await page.locator("[data-service-shutdown-notice]").waitFor({ state: "visible" });
+    // Playwright checks whether the real form control can receive a pointer
+    // without dismissing the notice or submitting a password-reset request.
+    await page.getByRole("button", { name: "Send reset link" }).click({ trial: true });
+
+    check = "Italian progress page reflow";
+    await page.goto(`${baseUrl}/it/progress`);
+    await page.getByRole("heading", { level: 1 }).waitFor({ state: "visible" });
+    await page.getByRole("textbox", { name: /azienda/i }).waitFor({ state: "visible" });
+    const fitsViewport = await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    );
+    if (!fitsViewport) throw new Error("The Italian progress page overflows at 320px");
+
+    check = "hidden back-to-top control";
+    const backToTop = page.locator('button[aria-label="Torna su"]:visible');
+    const initiallyInert = await backToTop.evaluate((button) => button.closest("[inert]") !== null);
+    if (!initiallyInert) throw new Error("Hidden back-to-top control is focusable");
+
+    check = "back-to-top keyboard focus";
+    await page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight }));
+    await page.getByRole("button", { name: "Torna su" }).waitFor({ state: "visible" });
+    await backToTop.press("Enter");
+    await page.waitForFunction(
+      () => window.scrollY === 0 && document.activeElement?.id === "main-content",
+      undefined,
+      { timeout: 5_000 },
+    );
+  } catch (error) {
+    console.error(`320px browser smoke failed at ${check}`);
+    throw error;
+  } finally {
+    await page.close();
+  }
+  console.log("smoke ok 320px authentication and progress page layout");
+}
+
 async function smokeDiscoveryRedirect(route: string, location: string) {
   const response = await fetch(`${baseUrl}${route}`, { redirect: "manual" });
   if (response.status !== 308) {
@@ -519,6 +564,7 @@ async function main() {
       browser, "/en/explore?loc=india&salcur=EUR", 1, true,
     );
     await smokeSpaExploreNavigation(browser);
+    await smokeNarrowLayout(browser);
     for (const route of routes) {
       await smoke(browser, route);
     }

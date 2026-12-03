@@ -7,6 +7,8 @@ import { AppHeader } from "../AppHeader";
 
 vi.mock("@/lib/auth-client", () => ({ authClient: { signOut: vi.fn().mockResolvedValue({}) } }));
 vi.mock("@/lib/useLocalePath", () => ({ useLocalePath: () => (path: string) => `/en${path}` }));
+const navigation = vi.hoisted(() => ({ pathname: "/en/explore" }));
+vi.mock("next/navigation", () => ({ usePathname: () => navigation.pathname }));
 vi.mock("@/components/search/search-bar", () => ({ SearchBar: () => null }));
 vi.mock("@/components/ThemedImage", () => ({ ThemedImage: () => null }));
 vi.mock("@/components/UserAvatar", () => ({ UserAvatar: () => <span>Avatar</span> }));
@@ -46,6 +48,17 @@ describe("AppHeader account state", () => {
     expect(screen.getByText("Account unavailable")).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Retry account" })).toBeTruthy();
   });
+});
+
+it("marks the matching page and the parent section in both responsive navigations", () => {
+  const header = <SessionProvider user={null}><AppHeader /></SessionProvider>;
+  const { rerender } = render(header);
+  expect(screen.getAllByRole("link", { name: "Explore" }).map((link) => link.getAttribute("aria-current"))).toEqual(["page", "page"]);
+
+  navigation.pathname = "/en/settings/email";
+  rerender(<SessionProvider user={null}><AppHeader /></SessionProvider>);
+  expect(screen.getAllByRole("link", { name: "Settings" }).map((link) => link.getAttribute("aria-current"))).toEqual(["location", "location"]);
+  expect(screen.getAllByRole("link", { name: "Explore" }).every((link) => !link.hasAttribute("aria-current"))).toBe(true);
 });
 
 it("invalidates the account before logout starts so pending responses cannot restore it", async () => {

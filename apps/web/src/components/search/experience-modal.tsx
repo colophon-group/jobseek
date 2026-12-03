@@ -9,6 +9,7 @@ import {
   type ExperienceBucket,
 } from "@/lib/actions/search";
 import type { HistogramFilters } from "@/lib/search";
+import { useDialogFocusRestore } from "./use-searchable-dialog-focus";
 
 const MAX_YEARS = 15;
 
@@ -121,6 +122,7 @@ export function ExperienceModal({
   histogramFilters,
 }: ExperienceModalProps) {
   const { t } = useLingui();
+  const { rememberTriggerFocusOnOpen, restoreTriggerFocusOnClose } = useDialogFocusRestore();
 
   const [histogram, setHistogram] = useState<ExperienceBucket[]>([]);
   const [loading, setLoading] = useState(false);
@@ -175,9 +177,11 @@ export function ExperienceModal({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40 data-[state=open]:animate-in data-[state=open]:fade-in-0" />
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40 motion-safe:data-[state=open]:animate-in data-[state=open]:fade-in-0" />
         <Dialog.Content
-          className="fixed left-1/2 top-1/2 z-50 flex max-h-[85vh] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-border-soft bg-surface shadow-xl data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
+          onOpenAutoFocus={rememberTriggerFocusOnOpen}
+          onCloseAutoFocus={restoreTriggerFocusOnClose}
+          className="fixed left-1/2 top-1/2 z-50 flex max-h-[85vh] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-border-soft bg-surface shadow-xl motion-safe:data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
           aria-describedby={undefined}
         >
           {/* Header */}
@@ -201,7 +205,7 @@ export function ExperienceModal({
           <div className="flex-1 px-5 py-5">
             {loading ? (
               <div className="flex items-center justify-center py-12">
-                <Loader2 size={20} className="animate-spin text-muted" />
+                <Loader2 size={20} className="motion-safe:animate-spin text-muted" />
               </div>
             ) : (
               <div className="space-y-5">

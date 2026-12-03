@@ -72,12 +72,12 @@ type PointBlockProps = {
 function PointBlock({ icon, title, description }: PointBlockProps) {
   const IconComponent = iconMap[icon] ?? Bell;
   return (
-    <div className="flex items-start gap-4">
-      <IconComponent size={20} className="mt-0.5 shrink-0" />
-      <div>
-        <dt className="font-semibold">{title}</dt>
-        <dd className="mt-1 text-muted">{description}</dd>
-      </div>
+    <div className="relative pl-9">
+      <dt className="font-semibold">
+        <IconComponent size={20} className="absolute top-0.5 left-0" aria-hidden="true" />
+        {title}
+      </dt>
+      <dd className="mt-1 text-muted">{description}</dd>
     </div>
   );
 }

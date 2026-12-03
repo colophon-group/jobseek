@@ -426,7 +426,7 @@ describe("WatchlistViewPage private detail", () => {
     expect(titleButton.getAttribute("type")).toBe("button");
 
     fireEvent.click(titleButton);
-    expect(screen.getByRole("textbox")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Click to rename" }));
   });
 
   it("keeps initial and edited browser searches in EUR while persisting display values", async () => {
@@ -465,7 +465,7 @@ describe("WatchlistViewPage private detail", () => {
     expect(document.querySelector(".animate-spin")).toBeNull();
   });
 
-  it("submits a title only once when Enter also causes blur", async () => {
+  it.each([false, true])("commits a keyboard rename once when focus moves during saving: %s", async (moveFocus) => {
     let resolveSave: ((value: { slug: string }) => void) | undefined;
     mocks.updateWatchlist.mockReturnValueOnce(new Promise((resolve) => {
       resolveSave = resolve;
@@ -476,12 +476,15 @@ describe("WatchlistViewPage private detail", () => {
     const input = screen.getByRole("textbox");
     fireEvent.change(input, { target: { value: "Platform roles" } });
     fireEvent.keyDown(input, { key: "Enter" });
-    fireEvent.blur(input);
+    expect(document.activeElement).toBe(input);
+    const nextControl = screen.getByRole("button", { name: "Any company" });
+    if (moveFocus) nextControl.focus();
 
     expect(mocks.updateWatchlist).toHaveBeenCalledTimes(1);
     resolveSave?.({ slug: "platform-roles" });
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Platform roles" })).toBeTruthy();
+      const renameButton = screen.getByRole("button", { name: "Platform roles" });
+      expect(document.activeElement).toBe(moveFocus ? nextControl : renameButton);
     });
   });
 
@@ -498,7 +501,7 @@ describe("WatchlistViewPage private detail", () => {
     editor = screen.getByRole("textbox");
     fireEvent.change(editor, { target: { value: "Discard this title" } });
     fireEvent.keyDown(editor, { key: "Escape" });
-    expect(screen.getByRole("button", { name: "Platform roles" })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Platform roles" }));
   });
 
   it("rolls back an optimistic company removal when persistence fails", async () => {

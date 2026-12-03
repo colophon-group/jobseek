@@ -4226,6 +4226,12 @@ msgstr "Bitte melde dich an und versuche es erneut."
 msgid "settings.account.loginRequired"
 msgstr "Bitte melde dich an, um deine Kontoeinstellungen zu verwalten."
 
+#. Message when user must log in to manage email settings
+#. js-lingui-explicit-id
+#: src/components/settings/account/LoginPrompt.tsx
+msgid "settings.email.loginRequired"
+msgstr "Bitte melde dich an, um deine E-Mail-Einstellungen zu verwalten."
+
 #. Posting not found message
 #. js-lingui-explicit-id
 #: src/components/search/job-detail-dialog.tsx

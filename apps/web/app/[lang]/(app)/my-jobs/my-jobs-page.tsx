@@ -19,6 +19,7 @@ import { MyJobRow } from "@/components/my-jobs/my-job-row";
 import { JobDetailPanel } from "@/components/search/job-detail-dialog";
 import { MobileJobDetailDialog } from "@/components/search/mobile-job-detail-dialog";
 import { useSavedJobs } from "@/components/providers/SavedJobsProvider";
+import { Button } from "@/components/ui/Button";
 
 const BATCH = 20;
 const LS_KEY = "my-jobs-view";
@@ -235,19 +236,33 @@ export function MyJobsPage({
     return Array.from(map.entries());
   }, [jobs, groupBy, statusGroupLabels]);
 
+  const title = (
+    <h1 className="text-lg font-semibold">
+      <Trans id="myJobs.title" comment="Title of the My Jobs page">
+        My Jobs
+      </Trans>
+    </h1>
+  );
+
   if (jobs.length === 0 && !isLoading) {
     return (
-      <div className="flex flex-col items-center gap-3 py-16 text-center text-muted">
-        <Briefcase size={32} />
-        <p className="text-sm">
-          <Trans
-            id="myJobs.empty"
-            comment="Empty state message when no tracked jobs"
-          >
-            No tracked jobs yet. Save jobs from search results to start tracking
-            your applications.
-          </Trans>
-        </p>
+      <div>
+        {title}
+        <div className="flex flex-col items-center gap-3 py-16 text-center text-muted">
+          <Briefcase size={32} aria-hidden="true" />
+          <p className="text-sm">
+            <Trans
+              id="myJobs.empty"
+              comment="Empty state message when no tracked jobs"
+            >
+              No tracked jobs yet. Save jobs from search results to start tracking
+              your applications.
+            </Trans>
+          </p>
+          <Button href={lp("/explore")} size="sm">
+            <Trans id="app.header.nav.explore" comment="Explore nav icon tooltip">Explore</Trans>
+          </Button>
+        </div>
       </div>
     );
   }
@@ -256,11 +271,7 @@ export function MyJobsPage({
     <Tooltip.Provider delayDuration={300} skipDelayDuration={100}>
     <div className="flex flex-col">
       <div className="mb-3 flex items-center justify-between">
-        <h1 className="text-lg font-semibold">
-          <Trans id="myJobs.title" comment="Title of the My Jobs page">
-            My Jobs
-          </Trans>
-        </h1>
+        {title}
         <div className="flex items-center gap-2">
           <span className="text-xs text-muted">{total}</span>
           <Link
@@ -274,7 +285,7 @@ export function MyJobsPage({
       </div>
 
       {!mounted ? (
-        <div className="mt-3 animate-pulse space-y-3">
+        <div className="mt-3 motion-safe:animate-pulse space-y-3">
           <div className="flex gap-2">
             <div className="h-7 w-32 rounded-md bg-border-soft" />
             <div className="h-7 w-24 rounded-md bg-border-soft" />
@@ -304,6 +315,8 @@ export function MyJobsPage({
           return (
             <div key={key}>
               <button
+                type="button"
+                aria-expanded={!isCollapsed}
                 onClick={() => toggleGroup(key)}
                 className="flex w-full cursor-pointer items-center gap-1.5 rounded px-2 py-1.5 text-left transition-colors hover:bg-border-soft/50"
               >

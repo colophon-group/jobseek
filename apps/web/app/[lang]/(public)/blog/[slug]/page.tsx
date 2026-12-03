@@ -196,7 +196,7 @@ export default async function BlogPostPage({ params }: Props) {
         tabIndex={-1}
         className="mx-auto max-w-2xl scroll-mt-12 px-4 py-12"
       >
-        <nav className="mb-6 text-sm">
+        <nav aria-label={backLabel} className="mb-6 text-sm">
           <Link href={`/${locale}/blog`} className="text-muted hover:underline">
             ← {backLabel}
           </Link>

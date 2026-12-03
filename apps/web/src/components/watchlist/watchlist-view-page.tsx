@@ -2,7 +2,7 @@
 
 import { useCompanyReferenceErrorMessage } from "@/lib/company-reference-error-message";
 
-import { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from "react";
 import { AlertTriangle, Check, Loader2, Building2, Copy, Pencil, Share2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useLingui } from "@lingui/react/macro";
@@ -496,6 +496,8 @@ export function WatchlistViewPage({
   const [savingTitle, setSavingTitle] = useState(false);
   const [mutationError, setMutationError] = useState("");
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const titleButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreTitleFocusRef = useRef(false);
   const persistedTitleRef = useRef(detail.title);
   const titleSaveInFlightRef = useRef(false);
   const mountedRef = useRef(true);
@@ -509,16 +511,34 @@ export function WatchlistViewPage({
 
   const updateErrorMessage = useCompanyReferenceErrorMessage();
 
-  useEffect(() => {
-    if (editingTitle) titleInputRef.current?.focus();
+  const editTitleLabel = t({
+    id: "watchlists.view.editTitle",
+    comment: "Tooltip for clicking to edit watchlist title",
+    message: "Click to rename",
+  });
+
+  useLayoutEffect(() => {
+    if (editingTitle) {
+      titleInputRef.current?.focus();
+    } else if (restoreTitleFocusRef.current) {
+      restoreTitleFocusRef.current = false;
+      if (document.activeElement === document.body) {
+        titleButtonRef.current?.focus();
+      }
+    }
   }, [editingTitle]);
 
-  const saveTitle = useCallback(async () => {
+  const closeTitleEditor = useCallback((returnFocus: boolean) => {
+    restoreTitleFocusRef.current = returnFocus && document.activeElement === titleInputRef.current;
+    setEditingTitle(false);
+  }, []);
+
+  const saveTitle = useCallback(async (returnFocus: boolean) => {
     if (titleSaveInFlightRef.current) return;
     const trimmed = title.trim();
     if (!trimmed || trimmed === persistedTitleRef.current) {
       setTitle(persistedTitleRef.current);
-      setEditingTitle(false);
+      closeTitleEditor(returnFocus);
       return;
     }
     titleSaveInFlightRef.current = true;
@@ -536,9 +556,9 @@ export function WatchlistViewPage({
     } finally {
       titleSaveInFlightRef.current = false;
       setSavingTitle(false);
-      setEditingTitle(false);
+      closeTitleEditor(returnFocus);
     }
-  }, [title, persistWatchlistChanges, updateErrorMessage]);
+  }, [title, persistWatchlistChanges, updateErrorMessage, closeTitleEditor]);
 
   // ── Editable companies ──
   const [companies, setCompanies] = useState<Company[]>(detail.companies);
@@ -996,16 +1016,19 @@ export function WatchlistViewPage({
                 <input
                   ref={titleInputRef}
                   type="text"
+                  aria-label={editTitleLabel}
+                  readOnly={savingTitle}
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") void saveTitle();
+                    if (e.nativeEvent.isComposing || titleSaveInFlightRef.current) return;
+                    if (e.key === "Enter") void saveTitle(true);
                     if (e.key === "Escape") {
                       setTitle(persistedTitleRef.current);
-                      setEditingTitle(false);
+                      closeTitleEditor(true);
                     }
                   }}
-                  onBlur={() => void saveTitle()}
+                  onBlur={() => void saveTitle(false)}
                   maxLength={100}
                   className="w-full rounded-md border border-border-soft bg-transparent px-2 py-1 text-xl font-semibold outline-none focus:border-primary"
                 />
@@ -1015,10 +1038,11 @@ export function WatchlistViewPage({
               <h1 className="text-xl font-semibold">
                 {canManage ? (
                   <button
+                    ref={titleButtonRef}
                     type="button"
                     className="group/title -mx-2 -my-1 rounded px-2 py-1 text-left transition-colors hover:bg-border-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
                     onClick={() => setEditingTitle(true)}
-                    title={t({ id: "watchlists.view.editTitle", comment: "Tooltip for clicking to edit watchlist title", message: "Click to rename" })}
+                    title={editTitleLabel}
                   >
                     {title}
                     <Pencil
