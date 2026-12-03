@@ -347,7 +347,10 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   // RSC navigations and Server Actions intentionally bypass this rewrite.
   // Their framework query/header state is part of the request protocol and
   // must reach Next unchanged.
+  // Behind the Cloudflare tunnel, Next can treat the normalized loopback
+  // rewrite URL as external and attempt HTTPS against the local HTTP server.
   if (
+    process.env.JOBSEEK_WEB_ORIGIN !== "cloudflare_tunnel" &&
     LOCALIZED_EXPLORE_PATH.test(request.nextUrl.pathname) &&
     request.nextUrl.search &&
     (request.method === "GET" || request.method === "HEAD") &&
