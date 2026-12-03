@@ -2134,7 +2134,8 @@ initialize_native_deploy_tools
 run_native_postgresql_preflight
 # Both schema setup and rollback's registry resync depend on search readiness.
 if ! curl --fail --silent --proto '=http,https' --connect-timeout 3 --max-time 10 \
-  --url "${TYPESENSE_PROTOCOL}://${TYPESENSE_HOST}:${TYPESENSE_PORT}/health" | jq -e '.ok == true' >/dev/null; then
+  --url "${TYPESENSE_PROTOCOL}://${TYPESENSE_HOST}:${TYPESENSE_PORT}/health" | \
+  python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("ok") is True else 1)' 2>/dev/null; then
   echo "ERROR: Typesense is not ready for crawler deployment or rollback" >&2
   exit 1
 fi
