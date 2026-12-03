@@ -203,6 +203,41 @@ uv run crawler board <slug> --pcsx-full-crawl  # Force full PCSX crawl for
 uv run pytest tests/
 ```
 
+## Typed inactive posting payloads
+
+Migration `0044` installs empty cold storage for titles, locales, and the
+paired location arrays. It also creates `public.job_posting_with_inactive_payload`,
+a read projection of the original typed posting columns. Historical readers
+can use the projection before any posting is condensed. Content writers call
+`public.jobseek_hydrate_posting_archive_payload(uuid)` inside the existing
+writer transaction before a dependent comparison or assignment. The function
+locks the existing posting and returns whether it restored cold fields. Grant
+execution to the runtime database role if it differs from the migration owner.
+
+Bring up this contract before moving data.
+
+1. Apply the empty migration, then deploy the archive-aware readers and writers.
+   Deploy the updated JustUp feed and its protected role verifier before
+   granting the existing feed column allowlist on the new projection. The old
+   verifier treats new grants as drift.
+2. Place `public.job_posting_payload_archive`, its TOAST relation, and all its
+   indexes on the reviewed local `jobseek_posting_archive` tablespace. Verify
+   both the mount and mapped backup recovery before using it.
+3. After recording the compatible deployed commit and verified external archive
+   manifest, call `jobseek_enable_posting_payload_archive(deployment_sha,
+   manifest_sha256)` as the archive operator. Condensation rechecks the storage
+   layout and the feed's column allowlist.
+4. Call `jobseek_condense_inactive_posting_payload` one row per short transaction.
+   Bind the active-only full reconciliation proof, posting ID, timestamp, and
+   four original typed values from the sealed archive. Condensation also
+   requires export cursor acknowledgement. Array writes retain the existing CDC
+   stamp, so measure WAL and repeat inactive tombstone volume before scaling.
+
+The original 36-column external sealer must complete before the migration.
+An updated sealer must bind to the new canonical schema and export the original
+typed fields from the projection. The `0043` JSON staging function rejects
+condensed rows. Restore the typed cold payloads before downgrading.
+
 ## Proxy-routed transport
 
 Some hosts (e.g. `apply.starbucks.com`, `citi.eightfold.ai`) block
