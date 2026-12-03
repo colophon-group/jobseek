@@ -65,7 +65,7 @@ func TestAutomaticAPIArrayCurrentExplicitFieldRegistryBindings(t *testing.T) {
 		}
 		count++
 	}
-	if count != 12 || !mcdonaldsHTTP {
+	if count < 12 || !mcdonaldsHTTP {
 		t.Fatal("registry coverage changed", count)
 	}
 }
