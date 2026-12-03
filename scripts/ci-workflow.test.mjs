@@ -278,6 +278,9 @@ function runCrawlerDeployReconciler({
   statuses = [],
   finalPrOverride = null,
   lateHolds = null,
+  pageSize = 25,
+  failedListReads = 0,
+  incompleteList = false,
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "crawler-deploy-reconcile-"));
   const log = join(dir, "gh.log");
@@ -287,11 +290,35 @@ function runCrawlerDeployReconciler({
     `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >> "$MOCK_GH_LOG"
-if [[ "$1 $2" == "pr list" ]]; then
-  jq -c --argjson statuses "$MOCK_STATUSES" '
-    [.[] | {number, isDraft, headRefOid,
-      statusCheckRollup: ($statuses | map({__typename: "StatusContext",
-        context, state: (.state | ascii_upcase)}))}]
+if [[ "$1 $2" == "api graphql" ]]; then
+  reads=0
+  if [[ -f "$MOCK_LIST_READ_COUNT" ]]; then
+    reads=$(cat "$MOCK_LIST_READ_COUNT")
+  fi
+  reads=$((reads + 1))
+  printf '%s' "$reads" > "$MOCK_LIST_READ_COUNT"
+  if (( reads <= MOCK_FAILED_LIST_READS )); then
+    printf '{"data":'
+    printf 'GitHub gateway timeout (HTTP 504)\\n' >&2
+    exit 1
+  fi
+  jq -c --argjson statuses "$MOCK_STATUSES" --argjson size "$MOCK_PAGE_SIZE" \
+    --argjson incomplete "$MOCK_INCOMPLETE_LIST" '
+    . as $prs |
+    ([$statuses[] | select(.context == "Crawler Deploy Gate") | .state | ascii_upcase] | first) as $gate |
+    [range(0; ([($prs | length), 1] | max); $size) as $start |
+      {data: {repository: {pullRequests: {
+        pageInfo: {hasNextPage: ($incomplete or ($start + $size < ($prs | length))),
+                   endCursor: ("page-" + ($start | tostring))},
+        nodes: ($prs[$start:$start + $size] | map({
+          number, isDraft, headRefOid,
+          headRepository: {nameWithOwner: (.listedStatusRepo // "colophon-group/jobseek")},
+          headRef: {target: {
+            oid: (.listedStatusHead // .headRefOid),
+            status: {context: {state: (.listedGateState // $gate)}}
+          }}
+        }))
+      }}}}]
   ' <<<"$MOCK_PRS"
   exit 0
 fi
@@ -306,11 +333,9 @@ if [[ "$1 $2" == "pr view" ]]; then
     printf '%s' "$MOCK_FINAL_PR_JSON"
     exit 0
   fi
-  jq -c --argjson number "$3" --argjson statuses "$MOCK_STATUSES" '
+  jq -c --argjson number "$3" '
     .[] | select(.number == $number) |
-    {state: (.state // "OPEN"), isDraft, headRefOid,
-     statusCheckRollup: ($statuses | map({__typename: "StatusContext",
-       context, state: (.state | ascii_upcase)}))}
+    {state: (.state // "OPEN"), isDraft, headRefOid}
   ' <<<"$MOCK_PRS"
   exit 0
 fi
@@ -362,6 +387,10 @@ exit 1
         REPO: "colophon-group/jobseek",
         TARGET_URL: "https://example.test/run/1",
         MOCK_GH_LOG: log,
+        MOCK_PAGE_SIZE: String(pageSize),
+        MOCK_LIST_READ_COUNT: join(dir, "list-reads"),
+        MOCK_FAILED_LIST_READS: String(failedListReads),
+        MOCK_INCOMPLETE_LIST: String(incompleteList),
         MOCK_PR_VIEW_COUNT: join(dir, "pr-views"),
         MOCK_FINAL_PR_JSON: finalPrOverride ? JSON.stringify(finalPrOverride) : "",
         MOCK_HOLD_READ_COUNT: join(dir, "hold-reads"),
@@ -2585,7 +2614,9 @@ test("crawler deploy gate runs trusted and path-aware on PR state changes", () =
   assert.match(reconcileCrawlerDeployGateScript, /statuses\/\$head_sha/);
   assert.match(reconcileCrawlerDeployGateScript, /context="Crawler Deploy Gate"/);
   assert.match(reconcileCrawlerDeployGateScript, /state=failure/);
-  assert.match(reconcileCrawlerDeployGateScript, /gh pr view "\$pr"/);
+  assert.match(reconcileCrawlerDeployGateScript, /read_gh pr view "\$pr"/);
+  assert.match(reconcileCrawlerDeployGateScript, /context\(name: "Crawler Deploy Gate"\)/);
+  assert.doesNotMatch(reconcileCrawlerDeployGateScript, /statusCheckRollup/);
   assert.match(
     reconcileCrawlerDeployGateScript,
     /Draft PR; no merge authority is granted/,
@@ -2845,8 +2876,9 @@ test("crawler gate skips file classification for a new ready PR when no hold exi
   assert.doesNotMatch(result.calls, /\/pulls\//);
 });
 
-test("crawler gate dispatch sweeps all PRs if a hold event was replaced", () => {
+test("crawler gate dispatch sweeps all pages if a hold event was replaced", () => {
   const result = runCrawlerDeployReconciler({
+    pageSize: 1,
     prs: [
       { number: 123, isDraft: false, headRefOid: "a".repeat(40) },
       { number: 456, isDraft: false, headRefOid: "b".repeat(40) },
@@ -2854,11 +2886,55 @@ test("crawler gate dispatch sweeps all PRs if a hold event was replaced", () => 
   });
 
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.calls, /pr list/);
+  assert.match(result.calls, /api graphql --paginate --slurp/);
   assert.match(result.calls, /pr view 123/);
   assert.match(result.calls, /pr view 456/);
   assert.match(result.calls, /statuses\/a{40}.*-f state=success/);
   assert.match(result.calls, /statuses\/b{40}.*-f state=success/);
+});
+
+test("crawler gate retries a failed listing without using its partial output", () => {
+  const result = runCrawlerDeployReconciler({ failedListReads: 1 });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal((result.calls.match(/^api graphql /gm) ?? []).length, 2);
+  assert.match(result.calls, /statuses\/a{40}.*-f state=success/);
+});
+
+test("crawler gate writes no statuses when the listing is incomplete or retry attempts run out", () => {
+  for (const [options, reads, error] of [
+    [{ incompleteList: true }, 1, /malformed or incomplete JSON/],
+    [{ failedListReads: 4 }, 3, /could not list open pull requests/],
+  ]) {
+    const result = runCrawlerDeployReconciler(options);
+
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, error);
+    assert.equal((result.calls.match(/^api graphql /gm) ?? []).length, reads);
+    assert.doesNotMatch(result.calls, /pr view|issue list|\/statuses\//);
+  }
+});
+
+test("crawler gate refreshes a listed success from a different head or repository", () => {
+  for (const override of [
+    { listedStatusHead: "b".repeat(40) },
+    { listedStatusRepo: "contributor/jobseek" },
+  ]) {
+    const result = runCrawlerDeployReconciler({
+      prs: [{
+        number: 123,
+        isDraft: false,
+        headRefOid: "a".repeat(40),
+        listedGateState: "SUCCESS",
+        ...override,
+      }],
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.calls, /pr view 123/);
+    assert.match(result.calls, /statuses\/a{40}.*-f state=success/);
+    assert.doesNotMatch(result.calls, /statuses\/b{40}/);
+  }
 });
 
 test("crawler gate does not write status after a head or draft transition", () => {
