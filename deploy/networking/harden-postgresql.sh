@@ -23,17 +23,25 @@ POSTGRES_SHM_BYTES=1073741824
 POSTGRES_LOG_DRIVER=json-file
 POSTGRES_LOG_MAX_SIZE=50m
 POSTGRES_LOG_MAX_FILES=3
+COLD_HOST_PATH=/var/lib/jobseek-postgresql/cold-tablespaces/jobseek_posting_archive
+COLD_CONTAINER_PATH=/var/lib/postgresql/cold/jobseek_posting_archive
+COLD_BIND=()
 
 fail() {
   echo "ERROR: $*" >&2
   exit 1
 }
 
-[[ "$ACTION" =~ ^(stage|commit|rollback)$ ]] || {
-  echo "Usage: $0 <stage|commit|rollback>" >&2
+[[ "$ACTION" =~ ^(stage|commit|rollback|mount-cold)$ ]] || {
+  echo "Usage: $0 <stage|commit|rollback|mount-cold MIN_AVAILABLE_BYTES>" >&2
   exit 2
 }
 [[ "$(id -u)" -eq 0 ]] || fail "must run as root"
+if [[ "$ACTION" == mount-cold ]]; then
+  [[ $# -eq 2 && "$2" =~ ^[1-9][0-9]{0,14}$ ]] || fail "mount-cold requires minimum available bytes"
+else
+  [[ $# -eq 1 ]] || fail "unexpected PostgreSQL network arguments"
+fi
 for value in "$CRAWLER_PRIVATE_IP" "$POSTGRES_PRIVATE_IP"; do
   [[ "$value" =~ ^10\.|^192\.168\.|^172\.(1[6-9]|2[0-9]|3[01])\. ]] ||
     fail "private IPv4 values are required"
@@ -66,6 +74,81 @@ wait_ready() {
 data_dir() {
   docker inspect "$CURRENT_NAME" --format \
     '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}'
+}
+
+cold_archive_registered() {
+  local link
+  for link in "$1"/pg_tblspc/*; do
+    if [[ -L "$link" && "$(readlink "$link")" == "$COLD_CONTAINER_PATH" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+cold_mount_spec() {
+  docker inspect "$1" --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/cold/jobseek_posting_archive"}}{{.Type}}|{{.Source}}|{{.RW}}{{end}}{{end}}'
+}
+
+prepare_cold_mount() {
+  local data="$1" container="$2" minimum_bytes="${3:-1}" mount root_device ownership blocks block_bytes inodes
+  COLD_BIND=()
+  [[ -d "$data/pg_tblspc" ]] || fail "PostgreSQL data directory cannot be attested"
+  mount="$(cold_mount_spec "$container")" || return 1
+  [[ -z "$mount" || "$mount" == "bind|$COLD_HOST_PATH|true" ]] ||
+    fail "unexpected PostgreSQL cold mount on $container"
+  if [[ -z "$mount" && ! -e "$COLD_HOST_PATH" && ! -L "$COLD_HOST_PATH" ]] &&
+    ! cold_archive_registered "$data"; then
+    return 0
+  fi
+  [[ -d "$COLD_HOST_PATH" && "$(readlink -f "$COLD_HOST_PATH")" == "$COLD_HOST_PATH" ]] ||
+    fail "PostgreSQL cold mount source is missing or symlinked"
+  root_device="$(stat -c %d /)"
+  [[ "$(stat -c %d "$COLD_HOST_PATH")" == "$root_device" && "$(stat -c %d "$data")" != "$root_device" ]] ||
+    fail "PostgreSQL cold mount must be on root and off the PGDATA device"
+  ownership="$(stat -c '%u:%g:%a' "$COLD_HOST_PATH")"
+  [[ "$ownership" == "$(stat -c '%u:%g' "$data"):700" ]] ||
+    fail "PostgreSQL cold mount must match PGDATA ownership and have mode 0700"
+  local parent owner mode
+  for parent in "$(dirname "$COLD_HOST_PATH")" "$(dirname "$(dirname "$COLD_HOST_PATH")")"; do
+    read -r owner mode < <(stat -c '%u %a' "$parent")
+    [[ "$owner" == 0 && "$mode" =~ ^[0-7]{3,4}$ && $((8#$mode & 0022)) -eq 0 ]] ||
+      fail "PostgreSQL cold mount parents must be root-controlled"
+  done
+  read -r blocks block_bytes inodes < <(stat -f -c '%a %S %d' "$COLD_HOST_PATH")
+  [[ "$blocks" =~ ^[0-9]+$ && "$block_bytes" =~ ^[0-9]+$ && "$inodes" =~ ^[0-9]+$ ]] ||
+    fail "cannot measure PostgreSQL cold mount free blocks and inodes"
+  (( blocks * block_bytes >= minimum_bytes && inodes > 0 )) ||
+    fail "PostgreSQL cold mount has insufficient free bytes or inodes"
+  if cold_archive_registered "$data"; then
+    [[ -n "$mount" ]] || fail "refusing to start PostgreSQL without its registered cold tablespace mount"
+    compgen -G "$COLD_HOST_PATH/PG_16_*" >/dev/null ||
+      fail "registered PostgreSQL cold tablespace files are missing"
+  fi
+  COLD_BIND=(--mount "type=bind,src=$COLD_HOST_PATH,dst=$COLD_CONTAINER_PATH")
+}
+
+verify_cold_mount() {
+  local container="$1"
+  if [[ -n "${COLD_BIND[0]:-}" ]]; then
+    [[ "$(cold_mount_spec "$container")" == "bind|$COLD_HOST_PATH|true" ]] ||
+      fail "replacement PostgreSQL cold bind is absent"
+    [[ "$(docker exec --user postgres "$container" stat -c '%d:%i' "$COLD_CONTAINER_PATH")" == "$(stat -c '%d:%i' "$COLD_HOST_PATH")" ]] ||
+      fail "PostgreSQL cold bind is backed by a different directory"
+    docker exec --user postgres "$container" test -w "$COLD_CONTAINER_PATH"
+  fi
+}
+
+lock_cold_lifecycle() {
+  local lock
+  for lock in /run/jobseek-backup-deployment.lock /run/jobseek-data-backup-postgresql.lock; do
+    [[ ! -L "$lock" ]] || fail "unsafe PostgreSQL maintenance lock"
+  done
+  umask 077
+  exec 8>/run/jobseek-backup-deployment.lock
+  flock -w 60 8 || fail "backup deployment or PostgreSQL maintenance is active"
+  exec 9>/run/jobseek-data-backup-postgresql.lock
+  flock -w 60 9 || fail "PostgreSQL backup is active"
 }
 
 validate_backup() {
@@ -209,21 +292,28 @@ rollback() {
     snapshot_rejects_feed_local_login "$tx/pg_hba.conf" ||
       fail "rollback would reopen feed-role local socket access"
   fi
-  cancel_rollback_timer
+  local candidate="$CURRENT_NAME" rollback_data
   if docker container inspect "$ROLLBACK_NAME" >/dev/null 2>&1; then
+    candidate="$ROLLBACK_NAME"
+  fi
+  rollback_data="$(docker inspect "$candidate" --format \
+    '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}')" || return 1
+  prepare_cold_mount "$rollback_data" "$candidate" || return 1
+  cancel_rollback_timer
+  if [[ "$candidate" == "$ROLLBACK_NAME" ]]; then
     docker rm -f "$CURRENT_NAME" >/dev/null 2>&1 || true
     # The rollback container keeps the original listener command and mounts.
     docker rename "$ROLLBACK_NAME" "$CURRENT_NAME"
-    restore_hba "$tx"
+    if [[ ! -e "$tx/mount-only" ]]; then restore_hba "$tx"; fi
     docker start "$CURRENT_NAME" >/dev/null
     wait_ready
   else
-    restore_hba "$tx"
-    if [[ "$(docker inspect "$CURRENT_NAME" --format '{{.State.Running}}')" == true ]]; then
-      docker exec "$CURRENT_NAME" psql -U crawler -d crawler -Atc 'select pg_reload_conf()' >/dev/null
-    else
+    if [[ ! -e "$tx/mount-only" ]]; then restore_hba "$tx"; fi
+    if [[ "$(docker inspect "$CURRENT_NAME" --format '{{.State.Running}}')" != true ]]; then
       docker start "$CURRENT_NAME" >/dev/null
       wait_ready
+    elif [[ ! -e "$tx/mount-only" ]]; then
+      docker exec "$CURRENT_NAME" psql -U crawler -d crawler -Atc 'select pg_reload_conf()' >/dev/null
     fi
   fi
   rm -f "$PENDING_FILE"
@@ -241,6 +331,7 @@ rollback_on_error() {
 
 run_replacement() {
   local data="$1"
+  shift
   [[ -d "$data" ]] || fail "PostgreSQL data mount disappeared"
   if [[ ! -e "$SPOOL_DIR/repository.lock" && ! -L "$SPOOL_DIR/repository.lock" ]]; then
     install -o "$(stat -c %u "$SPOOL_DIR")" -g "$(stat -c %g "$SPOOL_DIR")" \
@@ -266,29 +357,14 @@ run_replacement() {
     --volume "$CONFIG_DIR/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro" \
     --volume "$SPOOL_DIR:/var/spool/pgbackrest" \
     --volume "$REPOSITORY_DIR:$REPOSITORY_DIR" \
-    "$TARGET_IMAGE" \
-    postgres \
-      -c "listen_addresses=127.0.0.1,${POSTGRES_PRIVATE_IP}" \
-      -c 'password_encryption=scram-sha-256' \
-      -c 'max_connections=100' \
-      -c 'superuser_reserved_connections=3' \
-      -c 'shared_buffers=1GB' \
-      -c 'work_mem=16MB' \
-      -c 'wal_level=replica' \
-      -c 'max_wal_senders=3' \
-      -c 'max_wal_size=4GB' \
-      -c 'min_wal_size=1GB' \
-      -c 'checkpoint_timeout=15min' \
-      -c 'checkpoint_completion_target=0.9' \
-      -c 'wal_compression=on' \
-      -c 'archive_mode=on' \
-      -c 'archive_command=test -f /var/spool/pgbackrest/archive-enabled && flock -s /var/spool/pgbackrest/repository.lock pgbackrest --stanza=jobseek archive-push %p' \
-      -c 'archive_timeout=60s' >/dev/null
+    ${COLD_BIND[@]+"${COLD_BIND[@]}"} \
+    "$TARGET_IMAGE" "$@" >/dev/null
 }
 
 verify_local() {
   local settings shm_capacity
   wait_ready
+  verify_cold_mount "$CURRENT_NAME"
   [[ "$(docker inspect "$CURRENT_NAME" --format '{{.HostConfig.ShmSize}}')" == "$POSTGRES_SHM_BYTES" ]] ||
     fail "unexpected PostgreSQL shared-memory limit"
   [[ "$(docker inspect "$CURRENT_NAME" --format '{{.HostConfig.LogConfig.Type}}')" == "$POSTGRES_LOG_DRIVER" ]] ||
@@ -312,32 +388,91 @@ verify_local() {
 }
 
 stage() {
+  local mode="${1:-network}" minimum_bytes="${2:-1}" running_image=""
+  local -a postgres_args=(
+    postgres
+    -c "listen_addresses=127.0.0.1,${POSTGRES_PRIVATE_IP}"
+    -c 'password_encryption=scram-sha-256'
+    -c 'max_connections=100'
+    -c 'superuser_reserved_connections=3'
+    -c 'shared_buffers=1GB'
+    -c 'work_mem=16MB'
+    -c 'wal_level=replica'
+    -c 'max_wal_senders=3'
+    -c 'max_wal_size=4GB'
+    -c 'min_wal_size=1GB'
+    -c 'checkpoint_timeout=15min'
+    -c 'checkpoint_completion_target=0.9'
+    -c 'wal_compression=on'
+    -c 'archive_mode=on'
+    -c 'archive_command=test -f /var/spool/pgbackrest/archive-enabled && flock -s /var/spool/pgbackrest/repository.lock pgbackrest --stanza=jobseek archive-push %p'
+    -c 'archive_timeout=60s'
+  )
   [[ ! -e "$PENDING_FILE" ]] || fail "a PostgreSQL network transaction is already pending"
   ! docker container inspect "$ROLLBACK_NAME" >/dev/null 2>&1 || fail "rollback container already exists"
   validate_backup
   validate_container_contract
   local stamp tx data
   data="$(data_dir)"
+  prepare_cold_mount "$data" "$CURRENT_NAME" "$minimum_bytes" || return 1
+  local current_cold_mount
+  current_cold_mount="$(cold_mount_spec "$CURRENT_NAME")"
+  if [[ -n "$current_cold_mount" ]]; then
+    verify_cold_mount "$CURRENT_NAME"
+  fi
+  if [[ "$mode" == mount-cold ]]; then
+    [[ -n "${COLD_BIND[0]:-}" ]] || fail "prepare the dedicated PostgreSQL cold mount directory first"
+    if [[ -n "$current_cold_mount" ]]; then
+      verify_local
+      echo "PostgreSQL cold mount is already active"
+      return 0
+    fi
+    local first_cold_entry
+    first_cold_entry="$(find "$COLD_HOST_PATH" -mindepth 1 -maxdepth 1 -print -quit)"
+    [[ -z "$first_cold_entry" ]] || fail "new PostgreSQL cold mount source must be empty"
+    running_image="$(docker inspect "$CURRENT_NAME" --format '{{.Image}}')"
+    [[ "$running_image" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "invalid running PostgreSQL image ID"
+    [[ "$(docker image inspect "$TARGET_IMAGE" --format '{{.Id}}')" == "$running_image" ]] ||
+      fail "mount-cold requires the current PostgreSQL image to remain selected"
+    local configured_command argument
+    configured_command="$(docker inspect "$CURRENT_NAME" --format '{{range .Config.Cmd}}{{println .}}{{end}}')"
+    postgres_args=()
+    while IFS= read -r argument; do
+      postgres_args+=("$argument")
+    done <<<"$configured_command"
+    [[ "${postgres_args[0]}" == postgres ]] || fail "unexpected running PostgreSQL command"
+  fi
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
   tx="${ROLLBACK_ROOT}/${stamp}"
   install -d -o root -g root -m 0700 "$tx"
   snapshot_hba "$tx"
   snapshot_feed_role_boundary "$tx"
+  if [[ "$mode" == mount-cold ]]; then touch "$tx/mount-only"; fi
   printf '%s\n' "$tx" >"${PENDING_FILE}.tmp"
   chmod 0600 "${PENDING_FILE}.tmp"
   mv "${PENDING_FILE}.tmp" "$PENDING_FILE"
   ROLLBACK_ARMED=1
   trap rollback_on_error ERR EXIT
   arm_rollback_timer
-  write_network_config
-  write_hba
+  if [[ "$mode" == network ]]; then
+    write_network_config
+    write_hba
+  fi
   docker stop --time 60 "$CURRENT_NAME" >/dev/null
   docker rename "$CURRENT_NAME" "$ROLLBACK_NAME"
-  run_replacement "$data"
+  run_replacement "$data" "${postgres_args[@]}"
+  if [[ "$mode" == mount-cold ]]; then
+    [[ "$(docker inspect "$CURRENT_NAME" --format '{{.Image}}')" == "$running_image" ]] ||
+      fail "mount-cold PostgreSQL replacement selected a different image"
+  fi
   verify_local
   ROLLBACK_ARMED=0
   trap - ERR EXIT
-  echo "Staged private-only PostgreSQL listener; rollback container and timer retained"
+  if [[ "$mode" == mount-cold ]]; then
+    commit mount-cold
+  else
+    echo "Staged private-only PostgreSQL listener; rollback container and timer retained"
+  fi
 }
 
 commit() {
@@ -348,12 +483,23 @@ commit() {
   docker rm "$ROLLBACK_NAME" >/dev/null
   rm -f "$PENDING_FILE"
   find "$ROLLBACK_ROOT" -mindepth 1 -maxdepth 1 -type d -mtime +14 -exec rm -rf -- {} +
-  echo "Committed private-only PostgreSQL listener"
+  if [[ "${1:-}" == mount-cold ]]; then
+    echo "Committed PostgreSQL container configuration"
+  else
+    echo "Committed private-only PostgreSQL listener"
+  fi
 }
 
+if [[ "$ACTION" == mount-cold || -e "$COLD_HOST_PATH" || -L "$COLD_HOST_PATH" ]]; then
+  lock_cold_lifecycle
+fi
 install_layout
 case "$ACTION" in
   stage) stage ;;
-  commit) commit ;;
+  commit)
+    prepare_cold_mount "$(data_dir)" "$CURRENT_NAME"
+    commit
+    ;;
   rollback) rollback ;;
+  mount-cold) stage mount-cold "$2" ;;
 esac

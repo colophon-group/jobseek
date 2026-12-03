@@ -4,6 +4,19 @@
 set -euo pipefail
 
 restore_args=(--stanza=jobseek --pg1-path=/restore)
+cold_size=""
+cold_bind=()
+cold_path=/restore-cold/jobseek_posting_archive
+cold_host_path=/var/lib/jobseek-postgresql/cold-tablespaces/jobseek_posting_archive
+if [[ "${1:-}" == --tablespace-restore ]]; then
+  cold_size="${2:-}"
+  [[ "$cold_size" =~ ^[1-9][0-9]{0,14}$ ]] || {
+    echo "Expected the complete restore footprint in bytes after --tablespace-restore" >&2
+    exit 2
+  }
+  restore_args+=(--tablespace-map="jobseek_posting_archive=$cold_path")
+  shift 2
+fi
 if [[ "${1:-}" == --backup-consistency ]]; then
   [[ $# -eq 2 ]] || { echo "Expected one label for backup consistency" >&2; exit 2; }
   # The operator's exact backup proof requires all WAL through consistency.
@@ -20,6 +33,15 @@ if [[ $# -eq 1 ]]; then
   }
   restore_args+=(--set="$BACKUP_LABEL")
 fi
+if [[ -n "$cold_size" && -z "${BACKUP_LABEL:-}" ]]; then
+  echo "A tablespace restore requires an exact backup label" >&2
+  exit 2
+fi
+if [[ -z "$cold_size" && -d "$cold_host_path" ]] &&
+  compgen -G "$cold_host_path/PG_16_*" >/dev/null; then
+  echo "Use --tablespace-restore with the verified footprint and backup label for cold archive backups" >&2
+  exit 2
+fi
 
 IMAGE="${JOBSEEK_POSTGRES_BACKUP_IMAGE:-jobseek-postgres:16-pgbackrest}"
 CONFIG_DIR="${JOBSEEK_POSTGRES_BACKUP_CONFIG:-/etc/jobseek-backup/postgresql}"
@@ -32,6 +54,14 @@ CONTAINER="jobseek-postgresql-restore-${RUN_ID}"
 RESTORE_CONTAINER="jobseek-postgresql-restore-load-${RUN_ID}"
 DATA_DIR="$BASE_DIR/$RUN_ID"
 SPOOL_DIR="$BASE_DIR/${RUN_ID}-spool"
+COLD_DIR="$BASE_DIR/${RUN_ID}-cold"
+COLD_DIR_CREATED=0
+PHYSICAL_DIR=""
+if [[ -n "$cold_size" ]]; then
+  # A compressed or sparse scratch filesystem can report virtual free space.
+  # Also guard its backing filesystem, which defaults to the host root.
+  PHYSICAL_DIR="${JOBSEEK_POSTGRES_RESTORE_PHYSICAL_DIR:-/}"
+fi
 HEADROOM_FAILURE="$BASE_DIR/${RUN_ID}-headroom-failed"
 HEADROOM_WATCH_PID=""
 # Abort with 2 GiB of cleanup margin above the 8 GiB operational free floor.
@@ -39,20 +69,25 @@ HEADROOM_WATCH_PID=""
 HEADROOM_STOP_BYTES=$((10 * 1024 * 1024 * 1024))
 
 scratch_headroom_ok() {
-  local available
-  available="$(python3 - "$BASE_DIR" <<'RESTORE_FREE_SPACE'
+  local available physical
+  read -r available physical < <(python3 - "$BASE_DIR" "$PHYSICAL_DIR" <<'RESTORE_FREE_SPACE'
 import os
 import sys
 
+def available_bytes(path):
+    space = os.statvfs(path)
+    return space.f_bavail * space.f_frsize
+
 try:
-    space = os.statvfs(sys.argv[1])
+    scratch = available_bytes(sys.argv[1])
+    physical = available_bytes(sys.argv[2]) if sys.argv[2] else scratch
 except OSError:
     raise SystemExit(1) from None
-print(space.f_bavail * space.f_frsize)
+print(scratch, physical)
 RESTORE_FREE_SPACE
-  )" || return 1
-  [[ "$available" =~ ^[0-9]+$ ]] || return 1
-  (( available >= HEADROOM_STOP_BYTES ))
+  ) || return 1
+  [[ "$available" =~ ^[0-9]+$ && "$physical" =~ ^[0-9]+$ ]] || return 1
+  (( available >= HEADROOM_STOP_BYTES + ${1:-0} && physical >= HEADROOM_STOP_BYTES ))
 }
 
 require_headroom() {
@@ -117,15 +152,23 @@ cleanup() {
   fi
   [[ "$DATA_DIR" == "$BASE_DIR"/* ]]
   [[ "$SPOOL_DIR" == "$BASE_DIR"/*-spool ]]
+  [[ "$COLD_DIR" == "$BASE_DIR"/*-cold ]]
   rm -f "$HEADROOM_FAILURE" || rc=1
   if [[ "$rc" -ne 0 && "$KEEP_FAILED" == true && "$headroom_failed" == false ]]; then
     rm -rf "$SPOOL_DIR" || rc=1
     [[ ! -e "$SPOOL_DIR" ]] || rc=1
     echo "Retained failed restore drill data for diagnosis: $DATA_DIR" >&2
+    if [[ -n "$cold_size" ]]; then
+      echo "Retained failed restore drill tablespace for diagnosis: $COLD_DIR" >&2
+    fi
     exit "$rc"
   fi
   rm -rf "$DATA_DIR" "$SPOOL_DIR" || rc=1
   [[ ! -e "$DATA_DIR" && ! -e "$SPOOL_DIR" ]] || rc=1
+  if [[ "$COLD_DIR_CREATED" == 1 ]]; then
+    rm -rf "$COLD_DIR" || rc=1
+    [[ ! -e "$COLD_DIR" ]] || rc=1
+  fi
   if [[ "$rc" -eq 0 ]]; then
     echo "PostgreSQL production backup restore and relation integrity drill passed"
   fi
@@ -147,6 +190,20 @@ docker container inspect "$RESTORE_CONTAINER" >/dev/null 2>&1 && {
   exit 1
 }
 install -d -o 70 -g 70 -m 0700 "$DATA_DIR" "$SPOOL_DIR"
+if [[ -n "$cold_size" ]]; then
+  [[ ! -e "$COLD_DIR" && ! -L "$COLD_DIR" ]] || {
+    echo "Restore drill tablespace directory already exists" >&2
+    exit 1
+  }
+  scratch_headroom_ok "$cold_size" || {
+    echo "Verified restore footprint exceeds available scratch capacity above the restore guard" >&2
+    exit 1
+  }
+  mkdir -m 0700 "$COLD_DIR"
+  COLD_DIR_CREATED=1
+  install -d -o 70 -g 70 -m 0700 "$COLD_DIR"
+  cold_bind=(--mount "type=bind,src=$COLD_DIR,dst=$cold_path")
+fi
 require_headroom
 watch_headroom &
 HEADROOM_WATCH_PID=$!
@@ -161,9 +218,21 @@ docker run --rm \
   --volume "$REPOSITORY_DIR:$REPOSITORY_DIR" \
   --volume "$SPOOL_DIR:/var/spool/pgbackrest" \
   --volume "$DATA_DIR:/restore" \
+  ${cold_bind[@]+"${cold_bind[@]}"} \
   "$IMAGE" \
   pgbackrest "${restore_args[@]}" restore
 
+if [[ -n "$cold_size" ]]; then
+  mapped=0
+  for link in "$DATA_DIR"/pg_tblspc/*; do
+    [[ -L "$link" && "$(readlink "$link")" == "$cold_path" ]] || {
+      echo "Restore contains a tablespace outside the isolated archive mount" >&2
+      exit 1
+    }
+    mapped=$((mapped + 1))
+  done
+  [[ "$mapped" -eq 1 ]] || { echo "Expected one mapped posting archive tablespace" >&2; exit 1; }
+fi
 require_headroom
 docker run --detach \
   --name "$CONTAINER" \
@@ -176,6 +245,7 @@ docker run --detach \
   --volume "$REPOSITORY_DIR:$REPOSITORY_DIR" \
   --volume "$SPOOL_DIR:/var/spool/pgbackrest" \
   --volume "$DATA_DIR:/restore" \
+  ${cold_bind[@]+"${cold_bind[@]}"} \
   "$IMAGE" \
   postgres \
     -c 'listen_addresses=' \
@@ -201,6 +271,10 @@ docker exec "$CONTAINER" pg_isready -U crawler -d crawler >/dev/null
 readiness="$(docker exec "$CONTAINER" psql -U crawler -d crawler -v ON_ERROR_STOP=1 -Atc \
   "select current_setting('server_version'), pg_is_in_recovery(), current_setting('archive_mode')")"
 [[ "$readiness" == "16.13|f|off" ]]
+if [[ -n "$cold_size" ]]; then
+  [[ "$(docker exec "$CONTAINER" psql -U crawler -d crawler -v ON_ERROR_STOP=1 -XAtc \
+    "select pg_tablespace_location(oid) from pg_tablespace where spcname = 'jobseek_posting_archive'")" == "$cold_path" ]]
+fi
 
 require_headroom
 docker exec "$CONTAINER" pg_amcheck \

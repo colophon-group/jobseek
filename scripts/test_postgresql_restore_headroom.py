@@ -33,15 +33,29 @@ class RestoreHeadroomTests(unittest.TestCase):
             "TEST_TRACE": str(self.trace),
         }
         for name, body in {
-            "python3": '#!/bin/sh\ncat "$TEST_AVAILABLE"\n',
+            "python3": (
+                '#!/bin/sh\n'
+                'available="$(cat "$TEST_AVAILABLE")"\n'
+                'printf "%s %s\\n" "$available" "${TEST_PHYSICAL_AVAILABLE:-$available}"\n'
+            ),
             "docker": """#!/bin/sh
 printf '%s\\n' "$*" >> "$TEST_TRACE"
 case "$1 $2" in
   'container inspect') exit 1 ;;
-  'run --rm') exit "${TEST_LOADER_EXIT:-0}" ;;
+  'run --rm')
+    data=
+    for value do
+      case "$value" in *:/restore) data=${value%:/restore} ;; esac
+    done
+    if [ -n "${TEST_MAP_LINK:-}" ]; then
+      mkdir "$data/pg_tblspc"
+      ln -s "$TEST_MAP_LINK" "$data/pg_tblspc/16384"
+    fi
+    exit "${TEST_LOADER_EXIT:-0}" ;;
   'exec '*)
     case "$*" in
       *current_setting*) echo '16.13|f|off' ;;
+      *pg_tablespace_location*) echo "$TEST_MAP_LINK" ;;
       *pg_is_in_recovery*) echo f ;;
     esac ;;
 esac
@@ -60,13 +74,19 @@ exit 0
         self.functions = "scratch_headroom_ok()" + self.functions.split("\ntrap cleanup EXIT", 1)[0]
         self.data = self.base / "run"
         self.spool = self.base / "run-spool"
+        self.cold = self.base / "run-cold"
         self.data.mkdir()
         self.spool.mkdir()
+        self.cold.mkdir()
         self.failure = self.base / "run-headroom-failed"
         variables = {
             "BASE_DIR": self.base,
             "DATA_DIR": self.data,
             "SPOOL_DIR": self.spool,
+            "COLD_DIR": self.cold,
+            "COLD_DIR_CREATED": 1,
+            "PHYSICAL_DIR": "",
+            "cold_size": 4096,
             "HEADROOM_FAILURE": self.failure,
             "RESTORE_CONTAINER": "jobseek-postgresql-restore-load-test",
             "CONTAINER": "jobseek-postgresql-restore-test",
@@ -130,6 +150,58 @@ exit 0
                     self.assertEqual(args[args.index("--network") + 1], "none")
                 self.assertEqual(list(self.base.glob("20*")), [])
 
+    def test_sized_archive_restore_keeps_both_phases_in_the_same_scratch_bind(self):
+        config = self.base / "config"
+        config.mkdir()
+        (config / "pgbackrest.conf").write_text("synthetic\n")
+        cold_target = "/restore-cold/jobseek_posting_archive"
+        env = {
+            **self.env,
+            "JOBSEEK_POSTGRES_BACKUP_CONFIG": str(config),
+            "JOBSEEK_POSTGRES_RESTORE_DRILL_DIR": str(self.base),
+            "TEST_MAP_LINK": cold_target,
+        }
+        result = subprocess.run(
+            ["bash", str(DRILL), "--tablespace-restore", "4096", "--backup-consistency", "20261118-010000F"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        launches = [line.split() for line in self.trace.read_text().splitlines() if line.startswith("run ")]
+        self.assertEqual([args[1] for args in launches], ["--rm", "--detach"])
+        binds = [args[args.index("--mount") + 1] for args in launches]
+        self.assertEqual(binds[0], binds[1])
+        self.assertRegex(binds[0], rf"^type=bind,src={self.base}/[^,]+-cold,dst={cold_target}$")
+        self.assertIn(f"--tablespace-map=jobseek_posting_archive={cold_target}", launches[0])
+        self.assertIn("--type=immediate", launches[0])
+        self.assertNotIn("--tablespace-map", " ".join(launches[1]))
+        self.assertEqual(list(self.base.glob("20*")), [])
+
+        self.trace.unlink()
+        wrong_mapping = subprocess.run(
+            ["bash", str(DRILL), "--tablespace-restore", "4096", "20261118-010000F"],
+            env={**env, "TEST_MAP_LINK": "/production"},
+            capture_output=True, text=True, timeout=8, check=False,
+        )
+        self.assertNotEqual(wrong_mapping.returncode, 0)
+        self.assertIn("outside the isolated archive mount", wrong_mapping.stderr)
+        self.assertNotIn("run --detach", self.trace.read_text())
+
+        for restore_bytes, physical_available in ((13 * 1024**3, 20 * 1024**3), (4096, 9 * 1024**3)):
+            with self.subTest(restore_bytes=restore_bytes, physical_available=physical_available):
+                self.trace.unlink()
+                insufficient = subprocess.run(
+                    ["bash", str(DRILL), "--tablespace-restore", str(restore_bytes), "20261118-010000F"],
+                    env={**env, "TEST_PHYSICAL_AVAILABLE": str(physical_available)},
+                    capture_output=True, text=True, timeout=8, check=False,
+                )
+                self.assertNotEqual(insufficient.returncode, 0)
+                self.assertIn("exceeds available scratch capacity", insufficient.stderr)
+                self.assertNotIn("run --rm", self.trace.read_text())
+
     def test_pressure_watch_removes_only_owned_containers_including_phase_race(self):
         result = self.run_shell(
             'watch_headroom &\nHEADROOM_WATCH_PID=$!\n'
@@ -156,6 +228,7 @@ exit 0
         self.assertFalse(self.data.exists())
         self.assertFalse(self.spool.exists())
         self.assertFalse(self.failure.exists())
+        self.assertFalse(self.cold.exists())
         self.assertNotIn("drill passed", result.stdout)
 
     def test_marker_write_failure_still_stops_and_fails_closed_after_space_recovers(self):
