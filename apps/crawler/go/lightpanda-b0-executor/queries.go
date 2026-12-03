@@ -2,9 +2,11 @@ package executor
 
 const fetchPostingForEnrichSQL = `
 SELECT titles, locales, location_ids, location_types, employment_type
-FROM job_posting
+FROM public.job_posting_with_inactive_payload
 WHERE id = $1
 `
+
+const hydratePostingArchivePayloadSQL = `SELECT public.jobseek_hydrate_posting_archive_payload($1::uuid)`
 
 // Frozen existing Python SQL. Query parity and real PostgreSQL effects must
 // remain verified before the native executor becomes a production owner.

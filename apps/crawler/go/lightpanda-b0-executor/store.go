@@ -242,6 +242,11 @@ func saveContent(ctx context.Context, tx pgx.Tx, postingID string, fields Conten
 	if !canonicalUUID.MatchString(postingID) {
 		return nil, errors.New("invalid posting ID")
 	}
+	// Keep archive restoration in the caller's fenced write, before the
+	// content update compares or preserves existing values.
+	if _, err := tx.Exec(ctx, hydratePostingArchivePayloadSQL, postingID); err != nil {
+		return nil, err
+	}
 	updated, err := tx.Exec(ctx, updateContentSQL, fields.args(postingID)...)
 	if err != nil {
 		return nil, err

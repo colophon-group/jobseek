@@ -27,6 +27,8 @@ from src.lightpanda.write_fence import (
 from src.lightpanda_queue import Lease, LightpandaB0Task, RouteIdentity
 from src.processing.scrape import ScrapeItem
 from src.queries.scrape import (
+    _FETCH_POSTING_FOR_ENRICH,
+    _HYDRATE_POSTING_ARCHIVE_PAYLOAD,
     _RECORD_SCRAPE_SUCCESS,
     _RECORD_SCRAPE_TRANSIENT,
     _UPDATE_ENRICH_CONTENT,
@@ -359,7 +361,16 @@ async def test_fenced_scrape_outcomes_use_one_authoritative_write(
 
     assert success is expected_success
     assert seen_fences == [fence]
-    assert any(call.args[0] == expected_query for call in connection.execute.await_args_list)
+    if expected_success:
+        expected_queries = [
+            _HYDRATE_POSTING_ARCHIVE_PAYLOAD,
+            _UPDATE_ENRICH_CONTENT,
+            _RECORD_SCRAPE_SUCCESS,
+        ]
+        assert connection.execute.await_args_list[0].args[1:] == (item.job_posting_id,)
+    else:
+        expected_queries = [expected_query]
+    assert [call.args[0] for call in connection.execute.await_args_list] == expected_queries
 
 
 @pytest.mark.parametrize(
@@ -404,7 +415,17 @@ async def test_fenced_enrich_outcomes_use_one_authoritative_write(
 
     assert success is expected_success
     assert seen_fences == [fence]
-    assert any(call.args[0] == expected_query for call in connection.execute.await_args_list)
+    if expected_success:
+        expected_queries = [
+            _HYDRATE_POSTING_ARCHIVE_PAYLOAD,
+            _UPDATE_ENRICH_CONTENT,
+            _RECORD_SCRAPE_SUCCESS,
+        ]
+        assert connection.execute.await_args_list[0].args[1:] == (item.job_posting_id,)
+        pool.fetchrow.assert_awaited_once_with(_FETCH_POSTING_FOR_ENRICH, item.job_posting_id)
+    else:
+        expected_queries = [expected_query]
+    assert [call.args[0] for call in connection.execute.await_args_list] == expected_queries
 
 
 async def test_fence_rejection_bypasses_scrape_failure_writer(

@@ -258,6 +258,111 @@ func TestPostgresNativeParameterTypesAndMissingPostingRace(t *testing.T) {
 	}
 }
 
+func TestPostgresFencedContentHydratesInactivePayload(t *testing.T) {
+	store, f, _ := fixture(t)
+	ctx := context.Background()
+	generation, proof := fixtureID(t), fixtureID(t)
+	if err := pgx.BeginFunc(ctx, store.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+UPDATE public.job_posting
+SET is_active=false, next_scrape_at=NULL, location_ids=ARRAY[17], location_types=ARRAY['hybrid']
+WHERE id=$1
+`, f.PostingID); err != nil {
+			return err
+		}
+		// Seed a matched cold row in this isolated fixture. The archive
+		// workflow's tablespace and proof checks are covered separately.
+		if _, err := tx.Exec(ctx, `
+INSERT INTO public.job_posting_payload_archive (
+    posting_id, generation, source_updated_at, reconciliation_run_id,
+    reconciliation_started_at, archive_manifest_sha256, titles, locales,
+    location_ids, location_types
+)
+SELECT id, $2, updated_at, $3, clock_timestamp()+interval '1 second',
+       repeat('a',64), titles, locales, location_ids, location_types
+FROM public.job_posting WHERE id=$1
+`, f.PostingID, generation, proof); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+UPDATE public.job_posting
+SET payload_archive_generation=$2, titles='{}', locales='{}',
+    location_ids=NULL, location_types=NULL
+WHERE id=$1
+`, f.PostingID, generation)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// Restore the anchor before fixture cleanup can delete it.
+		if _, err := store.pool.Exec(context.Background(), hydratePostingArchivePayloadSQL, f.PostingID); err != nil {
+			t.Errorf("restore archived fixture before cleanup: %v", err)
+		}
+	})
+	assertCold := func() {
+		t.Helper()
+		var marker *string
+		var copies int
+		if err := store.pool.QueryRow(ctx, `
+SELECT payload_archive_generation::text,
+       (SELECT count(*) FROM public.job_posting_payload_archive WHERE posting_id=$1)
+FROM public.job_posting WHERE id=$1
+`, f.PostingID).Scan(&marker, &copies); err != nil {
+			t.Fatal(err)
+		}
+		if marker == nil || *marker != generation || copies != 1 {
+			t.Fatal("a read or rolled-back write consumed the archived payload")
+		}
+	}
+
+	snapshot, err := store.ReadEnrichSnapshot(ctx, f.PostingID)
+	if err != nil || snapshot == nil || !reflect.DeepEqual(snapshot.Titles, []string{"Original title"}) ||
+		!reflect.DeepEqual(snapshot.LocationIDs, []int64{17}) {
+		t.Fatalf("read-only snapshot lost archived content: %v", err)
+	}
+	assertCold()
+
+	if err := store.Activate(ctx, f); err != nil {
+		t.Fatal(err)
+	}
+	rollback := errors.New("reject staged fixture write")
+	err = store.AuthoritativeWrite(ctx, f, func(tx pgx.Tx) error {
+		if _, err := SaveEnrichment(ctx, tx, f.PostingID, ContentFields{}, nil); err != nil {
+			return err
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatalf("fixture transaction did not reach the rollback point: %v", err)
+	}
+	assertCold()
+
+	if err := store.AuthoritativeWrite(ctx, f, func(tx pgx.Tx) error {
+		_, err := SaveContent(ctx, tx, f.PostingID, ContentFields{Titles: []string{"Refreshed title"}}, nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var active bool
+	var marker *string
+	var titles, locales, types []string
+	var ids []int64
+	var copies int
+	if err := store.pool.QueryRow(ctx, `
+SELECT is_active,payload_archive_generation::text,titles,locales,location_ids,location_types,
+       (SELECT count(*) FROM public.job_posting_payload_archive WHERE posting_id=$1)
+FROM public.job_posting WHERE id=$1
+`, f.PostingID).Scan(&active, &marker, &titles, &locales, &ids, &types, &copies); err != nil {
+		t.Fatal(err)
+	}
+	if active || marker != nil || copies != 0 || !reflect.DeepEqual(titles, []string{"Refreshed title"}) ||
+		!reflect.DeepEqual(locales, []string{"fr"}) || !reflect.DeepEqual(ids, []int64{17}) ||
+		!reflect.DeepEqual(types, []string{"hybrid"}) {
+		t.Fatal("fenced content update lost archived fields, identity, or liveness")
+	}
+}
+
 func TestPostgresFailurePolicyAndNeverRescrape(t *testing.T) {
 	for _, disposition := range []FailureDisposition{FailureTransient, FailureBudget, FailureGone} {
 		t.Run(string(disposition), func(t *testing.T) {

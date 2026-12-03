@@ -51,6 +51,7 @@ from src.queries.scrape import (
     _FETCH_BOARD_SCRAPERS,
     _FETCH_DUE_JOB_POSTINGS,
     _FETCH_POSTING_FOR_ENRICH,
+    _HYDRATE_POSTING_ARCHIVE_PAYLOAD,
     _RECORD_SCRAPE_FAILURE,
     _RECORD_SCRAPE_SUCCESS,
     _RECORD_SCRAPE_TRANSIENT,
@@ -937,6 +938,7 @@ async def _process_one_enrich_scrape(
             job_posting_id=item.job_posting_id,
             authority_guard=authority_guard,
         ) as conn:
+            await conn.execute(_HYDRATE_POSTING_ARCHIVE_PAYLOAD, item.job_posting_id)
             await conn.execute(
                 _UPDATE_ENRICH_CONTENT,
                 item.job_posting_id,
@@ -1266,6 +1268,7 @@ async def _process_one_scrape(
             job_posting_id=item.job_posting_id,
             authority_guard=authority_guard,
         ) as conn:
+            await conn.execute(_HYDRATE_POSTING_ARCHIVE_PAYLOAD, item.job_posting_id)
             update_result = await conn.execute(
                 _UPDATE_ENRICH_CONTENT,
                 item.job_posting_id,
