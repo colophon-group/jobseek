@@ -154,8 +154,9 @@ dead-letter lifecycle reporting and recovery use the Go commands below.
 
 Go reads one static authority snapshot for all five collections, including
 full localized company details. It preserves producer strings and unordered
-alias semantics. All active/year counts use the existing Typesense facet
-filters; local taxonomy count queries remain bootstrap fallbacks. This also
+alias semantics. Active counts use the existing Typesense facet filters.
+The legacy company year field is set to zero for schema compatibility.
+Local taxonomy count queries remain bootstrap fallbacks. This also
 avoids the initial seniority/technology PostgreSQL posting scans during normal
 operation: the final published values match the existing count-refresh stage.
 A final Go count refresh and typeahead invalidation preserve freshness.
