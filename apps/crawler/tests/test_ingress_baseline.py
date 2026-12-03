@@ -1106,7 +1106,7 @@ rollback
 )
 def test_postgresql_cold_mount_preflight_fails_closed(path: str, tmp_path: Path) -> None:
     source = (ROOT / path).read_text()
-    first = source.index("\ncold_archive_registered()")
+    first = source.index("\ncold_mount_spec()")
     last = source.index("\n}\n", source.index("\nverify_cold_mount()")) + 3
     functions = source[first:last]
     data = tmp_path / "pgdata"
@@ -1170,6 +1170,12 @@ if [[ "$MODE" == registered || "$MODE" == wrong_inode ]]; then verify_cold_mount
         )
 
     assert run("absent").returncode == 0
+    unexpected = data / "pg_tblspc" / "16385"
+    unexpected.symlink_to("/var/lib/postgresql/unprotected/jobseek_posting_archive")
+    unrecognized = run("absent")
+    assert unrecognized.returncode == 90
+    assert "unrecognized registered PostgreSQL tablespace path" in unrecognized.stderr
+    unexpected.unlink()
     assert "missing or symlinked" in run("bind_missing_path").stderr
     cold.mkdir()
     assert run("prepared").returncode == 0
@@ -1189,6 +1195,11 @@ if [[ "$MODE" == registered || "$MODE" == wrong_inode ]]; then verify_cold_mount
     assert "files are missing" in run("registered").stderr
     (cold / "PG_16_202307071").mkdir()
     assert run("registered").returncode == 0
+    unexpected.symlink_to("/var/lib/postgresql/unprotected/another_tablespace")
+    unrecognized = run("registered")
+    assert unrecognized.returncode == 90
+    assert "unrecognized registered PostgreSQL tablespace path" in unrecognized.stderr
+    unexpected.unlink()
     wrong_backing_directory = run("wrong_inode")
     assert wrong_backing_directory.returncode == 90
     assert "different directory" in wrong_backing_directory.stderr

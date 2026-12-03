@@ -23,6 +23,7 @@ CREATE TABLE public.job_posting_payload_archive_ready (
     deployment_sha text NOT NULL CHECK (deployment_sha ~ '^[0-9a-f]{40}$'),
     manifest_sha256 text NOT NULL CHECK (manifest_sha256 ~ '^[0-9a-f]{64}$'),
     tablespace_oid oid NOT NULL,
+    tablespace_location text NOT NULL CHECK (tablespace_location LIKE '/_%'),
     enabled_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
@@ -70,18 +71,22 @@ JOIN public.job_posting_payload_archive AS archive
 COMMENT ON VIEW public.job_posting_with_inactive_payload IS
     'Original typed posting columns with cold arrays restored by posting id and generation.';
 
-CREATE FUNCTION public.jobseek_posting_payload_archive_storage()
+CREATE FUNCTION public.jobseek_posting_payload_archive_storage(expected_location text)
 RETURNS oid LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 DECLARE
     cold_tablespace oid;
     feed_role oid;
     feed_columns text[];
 BEGIN
-    -- Retain the checked storage layout through the caller's transaction.
-    LOCK TABLE public.job_posting_payload_archive IN ROW EXCLUSIVE MODE NOWAIT;
     SELECT tablespace.oid INTO cold_tablespace FROM pg_tablespace AS tablespace
-    WHERE spcname = 'jobseek_posting_archive' AND pg_tablespace_location(tablespace.oid) <> '';
-    IF cold_tablespace IS NULL OR EXISTS (
+    WHERE spcname = 'jobseek_posting_archive'
+      AND expected_location LIKE '/_%'
+      AND pg_tablespace_location(tablespace.oid) = expected_location;
+    IF cold_tablespace IS NULL THEN
+        RAISE EXCEPTION 'posting payload archive tablespace is missing or is not at the attested location'
+            USING ERRCODE = '55000';
+    END IF;
+    IF EXISTS (
         WITH heap AS (
             SELECT oid, reltoastrelid FROM pg_class WHERE oid = 'public.job_posting_payload_archive'::regclass
         )
@@ -113,17 +118,22 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION public.jobseek_enable_posting_payload_archive(deployment_sha text, manifest_sha256 text)
+CREATE FUNCTION public.jobseek_enable_posting_payload_archive(
+    deployment_sha text, manifest_sha256 text,
+    expected_location text DEFAULT '/var/lib/postgresql/cold/jobseek_posting_archive'
+)
 RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE
     target_tablespace oid;
 BEGIN
-    target_tablespace := public.jobseek_posting_payload_archive_storage();
+    LOCK TABLE public.job_posting_payload_archive IN ROW EXCLUSIVE MODE NOWAIT;
+    target_tablespace := public.jobseek_posting_payload_archive_storage(expected_location);
     INSERT INTO public.job_posting_payload_archive_ready AS ready
-        (singleton, deployment_sha, manifest_sha256, tablespace_oid)
-    VALUES (true, deployment_sha, manifest_sha256, target_tablespace)
+        (singleton, deployment_sha, manifest_sha256, tablespace_oid, tablespace_location)
+    VALUES (true, deployment_sha, manifest_sha256, target_tablespace, expected_location)
     ON CONFLICT (singleton) DO UPDATE SET deployment_sha = EXCLUDED.deployment_sha,
         manifest_sha256 = EXCLUDED.manifest_sha256, tablespace_oid = EXCLUDED.tablespace_oid,
+        tablespace_location = EXCLUDED.tablespace_location,
         enabled_at = clock_timestamp();
 END;
 $$;
@@ -282,7 +292,6 @@ CREATE FUNCTION public.jobseek_condense_inactive_posting_payload(
 RETURNS uuid LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE
     readiness public.job_posting_payload_archive_ready%ROWTYPE;
-    observed_tablespace oid;
     proof_started_at timestamptz;
     export_cursor text;
     posting public.job_posting%ROWTYPE;
@@ -297,14 +306,17 @@ BEGIN
        OR NOT pg_try_advisory_xact_lock_shared(18933879273374539::bigint) THEN
         RAISE EXCEPTION 'posting payload condensation is waiting for the export or CDC fence' USING ERRCODE = '55P03';
     END IF;
-    -- Check cold placement before taking the ready row lock. Enable uses the
-    -- same order and no application writer needs the ready row.
-    observed_tablespace := public.jobseek_posting_payload_archive_storage();
+    -- Retain the checked placement through commit. Enable takes the same
+    -- table lock before it writes the ready row.
+    LOCK TABLE public.job_posting_payload_archive IN ROW EXCLUSIVE MODE NOWAIT;
     SELECT ready.* INTO readiness FROM public.job_posting_payload_archive_ready AS ready
-    WHERE ready.singleton AND ready.tablespace_oid = observed_tablespace
-    FOR SHARE;
+    WHERE ready.singleton FOR SHARE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'posting payload archive requires a compatible release and sealed manifest attestation'
+            USING ERRCODE = '55000';
+    END IF;
+    IF public.jobseek_posting_payload_archive_storage(readiness.tablespace_location) <> readiness.tablespace_oid THEN
+        RAISE EXCEPTION 'posting payload archive tablespace identity changed after attestation'
             USING ERRCODE = '55000';
     END IF;
     SELECT run.started_at INTO proof_started_at
@@ -354,8 +366,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.jobseek_posting_payload_archive_storage() FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.jobseek_enable_posting_payload_archive(text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.jobseek_posting_payload_archive_storage(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.jobseek_enable_posting_payload_archive(text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.jobseek_locked_posting_archive_payload(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.jobseek_guard_cold_posting_payload_write() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.jobseek_verify_posting_payload_marker() FROM PUBLIC;

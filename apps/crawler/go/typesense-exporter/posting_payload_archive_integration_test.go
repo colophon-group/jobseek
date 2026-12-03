@@ -87,8 +87,18 @@ func TestMaterialPostingArchiveRoundTrip(t *testing.T) {
     SELECT array_agg(attname || ':' || format_type(atttypid,atttypmod) ORDER BY attnum)
     FROM pg_attribute WHERE attrelid='public.job_posting_with_inactive_payload'::regclass AND attnum>0 AND NOT attisdropped
 )`)
-	attest := `SELECT public.jobseek_enable_posting_payload_archive(repeat('a',40),repeat('b',64))`
-	_, err := conn.Exec(ctx, attest)
+	const productionLocation = "/var/lib/postgresql/cold/jobseek_posting_archive"
+	const productionAttest = `SELECT public.jobseek_enable_posting_payload_archive(repeat('a',40),repeat('b',64))`
+	const explicitAttest = `SELECT public.jobseek_enable_posting_payload_archive(repeat('a',40),repeat('b',64),$1::text)`
+	attest := func() {
+		t.Helper()
+		if location == "" {
+			exec(productionAttest)
+		} else {
+			exec(explicitAttest, location)
+		}
+	}
+	_, err := conn.Exec(ctx, productionAttest)
 	wantError(err, "55000")
 
 	if location != "" {
@@ -104,26 +114,30 @@ func TestMaterialPostingArchiveRoundTrip(t *testing.T) {
 		exec(create)
 		ownsTablespace = true
 		exec(`ALTER TABLE public.job_posting_payload_archive SET TABLESPACE jobseek_posting_archive`)
-		_, err = conn.Exec(ctx, attest)
+		_, err = conn.Exec(ctx, explicitAttest, location)
 		wantError(err, "55000") // Moving the heap does not move its regular indexes.
 		exec(`ALTER INDEX public.job_posting_payload_archive_pkey SET TABLESPACE jobseek_posting_archive;
 ALTER INDEX public.job_posting_payload_archive_posting_id_generation_key SET TABLESPACE jobseek_posting_archive`)
 		exec(`CREATE ROLE justup_feed_readonly`)
 		ownsFeedRole = true
-		_, err = conn.Exec(ctx, attest)
+		_, err = conn.Exec(ctx, explicitAttest, location)
 		wantError(err, "55000")
 		exec(`GRANT SELECT ON public.job_posting_with_inactive_payload TO justup_feed_readonly`)
-		_, err = conn.Exec(ctx, attest)
+		_, err = conn.Exec(ctx, explicitAttest, location)
 		wantError(err, "55000") // The licensed role is restricted to its column allowlist.
 		exec(`REVOKE SELECT ON public.job_posting_with_inactive_payload FROM justup_feed_readonly;
 GRANT SELECT (company_id,description_r2_hash,employment_type,experience_max,experience_min,
  first_seen_at,id,is_active,last_seen_at,locales,location_ids,location_types,occupation_id,salary_currency,
  salary_max,salary_min,salary_period,seniority_id,source_url,tdm_reserved,titles,updated_at)
  ON public.job_posting_with_inactive_payload TO justup_feed_readonly`)
+		_, err = conn.Exec(ctx, productionAttest)
+		wantError(err, "55000") // The named, correctly placed tablespace still needs the expected path.
+		_, err = conn.Exec(ctx, explicitAttest, location+"/unattested")
+		wantError(err, "55000")
 	} else {
 		// Hosted CI may run PostgreSQL on a different filesystem from the test
 		// binary. A local run can supply an empty path to test real placement.
-		exec(`CREATE OR REPLACE FUNCTION public.jobseek_posting_payload_archive_storage()
+		exec(`CREATE OR REPLACE FUNCTION public.jobseek_posting_payload_archive_storage(expected_location text)
 RETURNS oid LANGUAGE sql SET search_path = pg_catalog AS $$ SELECT oid FROM pg_tablespace WHERE spcname='pg_default' $$`)
 	}
 
@@ -151,7 +165,12 @@ VALUES ($1::uuid,'repair','typesense',clock_timestamp(),clock_timestamp(),'succe
 	newerStamp := insert(newerID, nil)
 	_, err = conn.Exec(ctx, condense, proof, postingID, stamp, titles, locales, nil, locTypes)
 	wantError(err, "55000") // Ready row still absent.
-	exec(attest)
+	attest()
+	recordedLocation := productionLocation
+	if location != "" {
+		recordedLocation = location
+	}
+	want(`SELECT tablespace_location=$1 FROM public.job_posting_payload_archive_ready`, recordedLocation)
 	_, err = conn.Exec(ctx, condense, proof, postingID, stamp, titles, locales, nil, locTypes)
 	wantError(err, "55000") // Ready, but no cursor acknowledgement.
 	if err := saveCursor(ctx, conn, cursor{UpdatedAt: stamp, ID: postingID}); err != nil {
@@ -162,6 +181,16 @@ VALUES ($1::uuid,'repair','typesense',clock_timestamp(),clock_timestamp(),'succe
 	if err := saveCursor(ctx, conn, cursor{UpdatedAt: newerStamp, ID: newerID}); err != nil {
 		t.Fatal(err)
 	}
+	if location != "" {
+		exec(`UPDATE public.job_posting_payload_archive_ready SET tablespace_location=$1`, location+"/unattested")
+		_, err = conn.Exec(ctx, condense, proof, postingID, stamp, titles, locales, nil, locTypes)
+		wantError(err, "55000") // No physical write after path drift.
+		attest()
+	}
+	exec(`UPDATE public.job_posting_payload_archive_ready SET tablespace_oid=0`)
+	_, err = conn.Exec(ctx, condense, proof, postingID, stamp, titles, locales, nil, locTypes)
+	wantError(err, "55000") // The name and location alone do not authorize a different tablespace.
+	attest()
 	_, err = conn.Exec(ctx, condense, legacy, postingID, stamp, titles, locales, nil, locTypes)
 	wantError(err, "55000")
 	_, err = conn.Exec(ctx, condense, proof, newerID, newerStamp, titles, locales, nil, locTypes)

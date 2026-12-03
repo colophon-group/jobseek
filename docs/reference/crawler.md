@@ -225,8 +225,11 @@ Bring up this contract before moving data.
    both the mount and mapped backup recovery before using it.
 3. After recording the compatible deployed commit and verified external archive
    manifest, call `jobseek_enable_posting_payload_archive(deployment_sha,
-   manifest_sha256)` as the archive operator. Condensation rechecks the storage
-   layout and the feed's column allowlist.
+   manifest_sha256)` as the archive operator. This defaults to the protected
+   container path `/var/lib/postgresql/cold/jobseek_posting_archive` and records
+   the exact registered path and tablespace identity. An isolated rehearsal
+   can explicitly pass its scratch tablespace path as the third argument.
+   Condensation rechecks the placement and the feed's column allowlist.
 4. Call `jobseek_condense_inactive_posting_payload` one row per short transaction.
    Bind the active-only full reconciliation proof, posting ID, timestamp, and
    four original typed values from the sealed archive. Condensation also

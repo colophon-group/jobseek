@@ -36,29 +36,27 @@ fail() {
   exit 1
 }
 
-cold_archive_registered() {
-  local link
-  for link in "$1"/pg_tblspc/*; do
-    if [[ -L "$link" && "$(readlink "$link")" == "$COLD_CONTAINER_PATH" ]]; then
-      return 0
-    fi
-  done
-  return 1
-}
-
 cold_mount_spec() {
   docker inspect "$1" --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/cold/jobseek_posting_archive"}}{{.Type}}|{{.Source}}|{{.RW}}{{end}}{{end}}'
 }
 
 prepare_cold_mount() {
   local data="$1" container="$2" minimum_bytes="${3:-1}" mount root_device ownership blocks block_bytes inodes
+  local link registered=0
   COLD_BIND=()
   [[ -d "$data/pg_tblspc" ]] || fail "PostgreSQL data directory cannot be attested"
+  # Only the protected cold bind survives container replacement. Reject any
+  # other registration before stopping or removing a container.
+  for link in "$data"/pg_tblspc/*; do
+    [[ -e "$link" || -L "$link" ]] || continue
+    [[ -L "$link" && "$(readlink "$link")" == "$COLD_CONTAINER_PATH" && "$registered" == 0 ]] ||
+      fail "unrecognized registered PostgreSQL tablespace path"
+    registered=1
+  done
   mount="$(cold_mount_spec "$container")" || return 1
   [[ -z "$mount" || "$mount" == "bind|$COLD_HOST_PATH|true" ]] ||
     fail "unexpected PostgreSQL cold mount on $container"
-  if [[ -z "$mount" && ! -e "$COLD_HOST_PATH" && ! -L "$COLD_HOST_PATH" ]] &&
-    ! cold_archive_registered "$data"; then
+  if [[ -z "$mount" && ! -e "$COLD_HOST_PATH" && ! -L "$COLD_HOST_PATH" && "$registered" == 0 ]]; then
     return 0
   fi
   [[ -d "$COLD_HOST_PATH" && "$(readlink -f "$COLD_HOST_PATH")" == "$COLD_HOST_PATH" ]] ||
@@ -80,7 +78,7 @@ prepare_cold_mount() {
     fail "cannot measure PostgreSQL cold mount free blocks and inodes"
   (( blocks * block_bytes >= minimum_bytes && inodes > 0 )) ||
     fail "PostgreSQL cold mount has insufficient free bytes or inodes"
-  if cold_archive_registered "$data"; then
+  if [[ "$registered" == 1 ]]; then
     [[ -n "$mount" ]] || fail "refusing to start PostgreSQL without its registered cold tablespace mount"
     compgen -G "$COLD_HOST_PATH/PG_16_*" >/dev/null ||
       fail "registered PostgreSQL cold tablespace files are missing"

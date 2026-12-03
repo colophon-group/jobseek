@@ -48,8 +48,8 @@ def downgrade() -> None:
         DROP FUNCTION public.jobseek_verify_posting_payload_marker();
         DROP FUNCTION public.jobseek_guard_cold_posting_payload_write();
         DROP FUNCTION public.jobseek_locked_posting_archive_payload(uuid, uuid);
-        DROP FUNCTION public.jobseek_enable_posting_payload_archive(text, text);
-        DROP FUNCTION public.jobseek_posting_payload_archive_storage();
+        DROP FUNCTION public.jobseek_enable_posting_payload_archive(text, text, text);
+        DROP FUNCTION public.jobseek_posting_payload_archive_storage(text);
         DROP VIEW public.job_posting_with_inactive_payload;
         ALTER TABLE public.job_posting
             DROP CONSTRAINT job_posting_payload_archive_generation_fk,

@@ -1,4 +1,4 @@
-CREATE OR REPLACE FUNCTION public.jobseek_posting_payload_archive_storage()
+CREATE OR REPLACE FUNCTION public.jobseek_posting_payload_archive_storage(expected_location text)
 RETURNS oid LANGUAGE sql SET search_path = pg_catalog AS $$
   SELECT oid FROM pg_tablespace WHERE spcname='pg_default'
 $$;
