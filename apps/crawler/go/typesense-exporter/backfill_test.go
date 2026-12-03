@@ -182,7 +182,8 @@ func TestBackfillImportRetriesAcknowledgementFailuresAndAbortsPoison(t *testing.
 				}
 			}))
 			defer server.Close()
-			err := importBackfillBatch(context.Background(), server.Client(), server.URL, "key", []map[string]any{{"id": "one"}}, 0)
+			index := reconciliationHTTP{BaseURL: server.URL, Client: server.Client(), Key: "key"}
+			err := writeBackfillBatch(context.Background(), index, postingBatch{Active: []map[string]any{{"id": "one"}}}, 0)
 			wantAttempts := 3
 			if poison {
 				wantAttempts = 5

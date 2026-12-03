@@ -109,19 +109,16 @@ func backfill(ctx context.Context, source backfillSource, write func(context.Con
 	return total, err
 }
 
-func importBackfillBatch(ctx context.Context, client *http.Client, baseURL, key string, docs []map[string]any, delay time.Duration) error {
+func retryBackfillWrite(ctx context.Context, delay time.Duration, event string, size int, write func() error) error {
 	for attempt := 1; attempt <= 5; attempt++ {
-		failed, err := importDocs(ctx, client, baseURL, key, docs)
-		if err == nil && len(failed) != 0 {
-			err = fmt.Errorf("Typesense rejected %d documents in backfill batch", len(failed))
-		}
+		err := write()
 		if err == nil {
 			return nil
 		}
 		if attempt == 5 || ctx.Err() != nil {
 			return err
 		}
-		slog.Warn("backfill.typesense_upsert_retry", "attempt", attempt, "batch_size", len(docs), "error", err)
+		slog.Warn(event, "attempt", attempt, "batch_size", size, "error", err)
 		timer := time.NewTimer(delay * time.Duration(1<<(attempt-1)))
 		select {
 		case <-ctx.Done():
@@ -131,6 +128,26 @@ func importBackfillBatch(ctx context.Context, client *http.Client, baseURL, key 
 		}
 	}
 	return errors.New("unreachable backfill retry state")
+}
+
+func writeBackfillBatch(ctx context.Context, index reconciliationHTTP, batch postingBatch, delay time.Duration) error {
+	if len(batch.Inactive) != 0 {
+		if err := retryBackfillWrite(ctx, delay, "backfill.typesense_delete_retry", len(batch.Inactive), func() error {
+			return index.deleteIDs(ctx, batch.Inactive)
+		}); err != nil {
+			return err
+		}
+	}
+	if len(batch.Active) == 0 {
+		return nil
+	}
+	return retryBackfillWrite(ctx, delay, "backfill.typesense_upsert_retry", len(batch.Active), func() error {
+		failed, err := importDocs(ctx, index.Client, index.BaseURL, index.Key, batch.Active)
+		if err == nil && len(failed) != 0 {
+			return fmt.Errorf("Typesense rejected %d documents in backfill batch", len(failed))
+		}
+		return err
+	})
 }
 
 func runBackfill() (resultErr error) {
@@ -170,13 +187,7 @@ func runBackfill() (resultErr error) {
 	source := &backfillDatabase{exporter{conn: conn, settings: settings}}
 	index := reconciliationHTTP{Client: client, BaseURL: settings.TypesenseURL, Key: settings.OperationsKey}
 	total, err := backfill(ctx, source, func(ctx context.Context, batch postingBatch) error {
-		if err := index.deleteIDs(ctx, batch.Inactive); err != nil {
-			return err
-		}
-		if len(batch.Active) == 0 {
-			return nil
-		}
-		return importBackfillBatch(ctx, client, settings.TypesenseURL, settings.OperationsKey, batch.Active, 2*time.Second)
+		return writeBackfillBatch(ctx, index, batch, 2*time.Second)
 	})
 	if err != nil {
 		return fmt.Errorf("backfill failed after %d acknowledged documents: %w", total, err)

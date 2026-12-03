@@ -112,14 +112,7 @@ VALUES ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000
 		if err := observer.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", exportCursorFenceID).Scan(&acquired); err != nil || acquired {
 			t.Fatalf("another exporter entered the scan fence: acquired=%v err=%v", acquired, err)
 		}
-		if err := index.deleteIDs(ctx, batch.Inactive); err != nil || len(batch.Active) == 0 {
-			return err
-		}
-		failed, err := importDocs(ctx, server.Client(), server.URL, "fixture-key", batch.Active)
-		if len(failed) != 0 {
-			return fmt.Errorf("fixture import rejected")
-		}
-		return err
+		return writeBackfillBatch(ctx, index, batch, 0)
 	}
 	if _, err := backfill(ctx, newSource(), write); err == nil {
 		t.Fatal("ambiguous acknowledgement accepted")
@@ -144,7 +137,7 @@ VALUES ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000
 	}
 	_, _ = observer.Exec(ctx, "SELECT pg_advisory_unlock($1)", exportCursorFenceID)
 	mu.Lock()
-	if requests != 4 || len(documents) != 1 {
+	if requests != 8 || len(documents) != 1 {
 		t.Fatalf("replay lost downstream documents: requests=%d documents=%d", requests, len(documents))
 	}
 	if doc := documents[activeID]; doc["company_name"] != "Fixture Co" || doc["is_active"] != true {

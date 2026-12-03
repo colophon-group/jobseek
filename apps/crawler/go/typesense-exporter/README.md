@@ -20,9 +20,9 @@ by the existing full reconciliation and taxonomy verification steps.
   the final cursor save. It does not change the durable exporter owner.
 - Scans `(updated_at, id)` from the beginning below one fixed commit-safe
   cutoff, in batches of 2,000 (`EXPORT_BATCH_LIMIT` may select 1–2,000).
-- Refreshes taxonomy maps every ten minutes. Upserts are idempotent; each batch
-  retries transport, protocol, and per-document failures up to five times with
-  2/4/8/16-second waits. Persistent rejection fails the run.
+- Refreshes taxonomy maps every ten minutes. Upserts and deletes are idempotent.
+  Each write retries transport, protocol, and per-document failures up to five
+  times with 2/4/8/16-second waits. Persistent rejection fails the run.
 - Saves the cursor only after the complete scan is acknowledged. Cancellation
   or failure leaves the prior cursor available for CDC/retry; a successful
   scan never rewinds it. Empty initial indexes do not create a synthetic cursor.
