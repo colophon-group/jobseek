@@ -822,13 +822,13 @@ def test_postgresql_probe_emits_capacity_and_durability_metrics(monkeypatch, tmp
         if sql == host.BOARD_QUARANTINE_SCHEMA_SQL:
             return "6"
         if sql == host.BOARD_QUARANTINE_STATS_SQL:
-            return "121\t86400\t99134\t16"
+            return "121\t86400\t99\t16"
         if sql == host.BOARD_GONE_SCHEMA_SQL:
             return "8"
         if sql == host.BOARD_GONE_STATS_SQL:
             return "58\t58\t21600\t181\t239\t19"
         if sql == host.PHANTOM_ACTIVE_STATS_SQL:
-            return "4\t136\t7776000"
+            return "4"
         if sql == host.RECONCILIATION_SCHEMA_SQL:
             return "2"
         if sql == host.RECONCILIATION_STATS_SQL:
@@ -865,7 +865,7 @@ def test_postgresql_probe_emits_capacity_and_durability_metrics(monkeypatch, tmp
     assert "jobseek_crawler_board_quarantine_schema_ready 1" in content
     assert "jobseek_crawler_quarantined_boards 121.0" in content
     assert "jobseek_crawler_quarantine_oldest_seconds 86400.0" in content
-    assert "jobseek_crawler_quarantine_active_postings 99134.0" in content
+    assert "jobseek_crawler_quarantine_boards_with_active_postings 99.0" in content
     assert "jobseek_crawler_board_recoveries_total 16.0" in content
     assert "jobseek_crawler_board_gone_schema_ready 1" in content
     assert "jobseek_crawler_gone_pending_boards 58.0" in content
@@ -874,9 +874,7 @@ def test_postgresql_probe_emits_capacity_and_durability_metrics(monkeypatch, tmp
     assert "jobseek_crawler_gone_terminal_boards 181.0" in content
     assert "jobseek_crawler_board_gone_transitions_total 239.0" in content
     assert "jobseek_crawler_board_gone_recoveries_total 19.0" in content
-    assert "jobseek_crawler_phantom_active_boards 4.0" in content
-    assert "jobseek_crawler_phantom_active_postings 136.0" in content
-    assert "jobseek_crawler_phantom_active_oldest_seconds 7776000.0" in content
+    assert "jobseek_crawler_phantom_active_boards 4" in content
     assert "jobseek_cross_store_reconciliation_schema_ready 1" in content
     assert "WHERE target = 'typesense'" in host.RECONCILIATION_STATS_SQL
     assert "last_detected" in host.RECONCILIATION_STATS_SQL
@@ -917,7 +915,7 @@ def test_postgresql_probe_tolerates_reconciliation_schema_not_deployed(
         if sql in (host.BOARD_QUARANTINE_SCHEMA_SQL, host.BOARD_GONE_SCHEMA_SQL):
             return "0"
         if sql == host.PHANTOM_ACTIVE_STATS_SQL:
-            return "0\t0\t0"
+            return "0"
         if sql == host.RECONCILIATION_SCHEMA_SQL:
             return "0"
         raise AssertionError(sql)
@@ -931,7 +929,7 @@ def test_postgresql_probe_tolerates_reconciliation_schema_not_deployed(
     assert "jobseek_cross_store_reconciliation_schema_ready 0" in "\n".join(lines)
     assert "jobseek_crawler_board_quarantine_schema_ready 0" in "\n".join(lines)
     assert "jobseek_crawler_board_gone_schema_ready 0" in "\n".join(lines)
-    assert "jobseek_crawler_phantom_active_postings 0.0" in "\n".join(lines)
+    assert "jobseek_crawler_phantom_active_boards 0" in "\n".join(lines)
 
 
 def test_postgresql_probe_tolerates_pre_payload_reconciliation_schema(monkeypatch) -> None:
@@ -952,7 +950,7 @@ def test_postgresql_probe_tolerates_pre_payload_reconciliation_schema(monkeypatc
         if sql in (host.BOARD_QUARANTINE_SCHEMA_SQL, host.BOARD_GONE_SCHEMA_SQL):
             return "0"
         if sql == host.PHANTOM_ACTIVE_STATS_SQL:
-            return "0\t0\t0"
+            return "0"
         if sql == host.POSTGRES_CONNECTION_OWNERS_SQL:
             return ""
         if sql == host.RECONCILIATION_SCHEMA_SQL:
@@ -976,13 +974,13 @@ def test_postgresql_board_integrity_refresh_reuses_snapshot_and_bounds_retries(
 
     def collect_quarantine(lines, _container):
         calls.append("quarantine")
-        lines.append("jobseek_crawler_quarantine_active_postings 3")
+        lines.append("jobseek_crawler_quarantine_boards_with_active_postings 3")
 
     def collect_phantom(lines, _container):
         calls.append("phantom")
         if calls.count("phantom") > 1:
             raise host.ProbeError("query failed")
-        lines.append("jobseek_crawler_phantom_active_postings 2")
+        lines.append("jobseek_crawler_phantom_active_boards 2")
 
     monkeypatch.setattr(host, "_collect_board_quarantine_metrics", collect_quarantine)
     monkeypatch.setattr(host, "_collect_phantom_active_metrics", collect_phantom)

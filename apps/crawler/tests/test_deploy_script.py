@@ -3678,6 +3678,16 @@ def test_deploy_copies_source_bound_native_operational_tools() -> None:
     assert initialization < preflight < quiesce
 
 
+def test_typesense_readiness_is_required_before_arming_crawler_rollback() -> None:
+    script = DEPLOY_SH.read_text()
+    preflight = script.index('"${TYPESENSE_PROTOCOL}://${TYPESENSE_HOST}:${TYPESENSE_PORT}/health"')
+    arm = script.index("\narm_deploy_rollback\n")
+
+    assert preflight < arm
+    assert "jq -e '.ok == true'" in script[preflight:arm]
+    assert "Typesense is not ready for crawler deployment or rollback" in script[preflight:arm]
+
+
 @pytest.mark.parametrize(
     "fault", [None, "source", "compiled", "digest", "missing", "symlink", "extra-manifest"]
 )

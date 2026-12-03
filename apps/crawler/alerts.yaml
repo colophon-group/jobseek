@@ -1340,7 +1340,7 @@ groups:
     interval: 30s
     rules:
       - alert: CrawlerPhantomActivePostings
-        expr: jobseek_crawler_phantom_active_postings > 0
+        expr: jobseek_crawler_phantom_active_boards > 0
         for: 15m
         labels:
           severity: high
@@ -1351,8 +1351,8 @@ groups:
         annotations:
           summary: "Terminal crawler boards still own active postings"
           description: >-
-            {{ $value }} locally active postings are owned by disabled or
-            confirmed-gone boards. Classify configured boards first, then run
+            {{ $value }} disabled or confirmed-gone boards own locally active
+            postings. Classify configured boards first, then run
             the bounded phantom-posting sweep and verify Typesense convergence.
           runbook: https://github.com/colophon-group/jobseek/blob/main/docs/16-hetzner-maintenance.md#phantom-active-posting-sweep
 
