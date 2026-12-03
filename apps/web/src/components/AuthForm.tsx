@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Trans } from "@lingui/react/macro";
@@ -26,6 +26,10 @@ type AuthFormProps = {
   mode: "sign-in" | "sign-up";
 };
 
+const subscribeToHydration = () => () => {};
+const getHydrationSnapshot = () => true;
+const getServerHydrationSnapshot = () => false;
+
 export function AuthForm({ mode }: AuthFormProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -38,6 +42,9 @@ export function AuthForm({ mode }: AuthFormProps) {
   const [fieldErrors, setFieldErrors] = useState<{ name?: string; email?: string; password?: string }>({});
   const [loading, setLoading] = useState(false);
   const [productNews, setProductNews] = useState(false);
+  // Submission requires the client handler. Before hydration the browser
+  // would use the form's default navigation and discard the return path.
+  const isHydrated = useSyncExternalStore(subscribeToHydration, getHydrationSnapshot, getServerHydrationSnapshot);
 
   const isSignUp = mode === "sign-up";
   const requestedReturnPath = normalizeAuthReturnPath(searchParams.get("next"));
@@ -47,7 +54,7 @@ export function AuthForm({ mode }: AuthFormProps) {
 
   function goToCheckEmail() {
     sessionStorage.setItem("verify-email", email);
-    router.push(lp("/check-email"));
+    router.push(withAuthReturnPath(lp("/check-email"), requestedReturnPath));
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -192,6 +199,7 @@ export function AuthForm({ mode }: AuthFormProps) {
           <FormField
             label={t({ id: "auth.field.name", comment: "Name input label", message: "Name" })}
             required
+            disabled={!isHydrated}
             autoComplete="name"
             value={name}
             onChange={(e) => {
@@ -208,7 +216,8 @@ export function AuthForm({ mode }: AuthFormProps) {
             : t({ id: "auth.field.emailOrUsername", comment: "Email or username input label for sign-in", message: "Email or username" })}
           type={isSignUp ? "email" : "text"}
           required
-          autoComplete={isSignUp ? "email" : "username email"}
+          disabled={!isHydrated}
+          autoComplete={isSignUp ? "email" : "username"}
           value={email}
           onChange={(e) => {
             setEmail(e.target.value);
@@ -221,6 +230,7 @@ export function AuthForm({ mode }: AuthFormProps) {
           label={t({ id: "auth.field.password", comment: "Password input label", message: "Password" })}
           type="password"
           required
+          disabled={!isHydrated}
           autoComplete={isSignUp ? "new-password" : "current-password"}
           value={password}
           onChange={(e) => {
@@ -237,8 +247,8 @@ export function AuthForm({ mode }: AuthFormProps) {
             </Link>
           </div>
         )}
-        {isSignUp && <div className="mb-6"><ProductNewsCheckbox checked={productNews} disabled={loading} onChange={setProductNews} /></div>}
-        <Button type="submit" disabled={loading} className="w-full">
+        {isSignUp && <div className="mb-6"><ProductNewsCheckbox checked={productNews} disabled={loading || !isHydrated} onChange={setProductNews} /></div>}
+        <Button type="submit" disabled={loading || !isHydrated} className="w-full">
           {isSignUp
             ? (loading
                 ? t({ id: "auth.signUp.button.loading", comment: "Sign-up button while loading", message: "Creating account..." })

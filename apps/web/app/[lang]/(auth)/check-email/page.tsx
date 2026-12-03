@@ -1,11 +1,12 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Trans } from "@lingui/react/macro";
 import { useLingui } from "@lingui/react/macro";
 import { authClient } from "@/lib/auth-client";
 import { useLocalePath } from "@/lib/useLocalePath";
+import { normalizeAuthReturnPath, withAuthReturnPath } from "@/lib/auth-return";
 import { ErrorAlert } from "@/components/ui/ErrorAlert";
 import { Mail } from "lucide-react";
 
@@ -25,6 +26,10 @@ export default function CheckEmailPage() {
   const { t } = useLingui();
   const lp = useLocalePath();
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const requestedReturnPath = normalizeAuthReturnPath(searchParams.get("next"));
+  const callbackURL = requestedReturnPath ?? lp("/explore");
+  const signInURL = withAuthReturnPath(lp("/sign-in"), requestedReturnPath);
   const [email, setEmail] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [resending, setResending] = useState(false);
@@ -33,12 +38,12 @@ export default function CheckEmailPage() {
   useEffect(() => {
     const stored = sessionStorage.getItem("verify-email");
     if (!stored) {
-      router.replace(lp("/sign-in"));
+      router.replace(signInURL);
       return;
     }
     setEmail(stored);
     setCooldown(getRemainingCooldown());
-  }, [router, lp]);
+  }, [router, signInURL]);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -56,7 +61,7 @@ export default function CheckEmailPage() {
     setError("");
     const { error } = await authClient.sendVerificationEmail({
       email,
-      callbackURL: lp("/explore"),
+      callbackURL,
     });
     setResending(false);
     if (error) {
@@ -69,7 +74,7 @@ export default function CheckEmailPage() {
     }
     startCooldown();
     setCooldown(COOLDOWN_SECONDS);
-  }, [email, lp, t]);
+  }, [email, callbackURL, t]);
 
   return (
     <div className="text-center">

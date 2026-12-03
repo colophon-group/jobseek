@@ -40,7 +40,7 @@ export async function EmailSettingsLoader({ locale }: { locale: string }) {
           )}
         </div>
       ) : (
-        <LoginPrompt />
+        <LoginPrompt section="email" />
       )}
     </div>
   );

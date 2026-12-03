@@ -395,34 +395,46 @@ describe("AiSearchFilter", () => {
     expect(screen.queryByRole("button", { name: "Close precise matching" })).toBeNull();
   });
 
-  it("shows a minimal reminder after sustained downward scrolling", () => {
+  it.each([
+    { reducedMotion: true, behavior: "instant" },
+    { reducedMotion: false, behavior: "smooth" },
+  ])("shows the reminder after sustained scrolling and uses $behavior scroll on action", async ({ reducedMotion, behavior }) => {
+    const matchMedia = vi.spyOn(window, "matchMedia").mockReturnValue({ matches: reducedMotion } as MediaQueryList);
+    const scrollIntoView = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
     const onDrawerOpenChange = vi.fn();
-    render(
-      <AiSearchFilter
-        isSubscribed
-        hasSearchFilters
-        candidateCount={120}
-        watchlistId="11111111-1111-4111-8111-111111111111"
-        presentation="drawer"
-        onDrawerOpenChange={onDrawerOpenChange}
-        onStateChange={vi.fn()}
-      />,
-    );
+    try {
+      render(
+        <AiSearchFilter
+          isSubscribed
+          hasSearchFilters
+          candidateCount={120}
+          watchlistId="11111111-1111-4111-8111-111111111111"
+          presentation="drawer"
+          onDrawerOpenChange={onDrawerOpenChange}
+          onStateChange={vi.fn()}
+        />,
+      );
 
-    Object.defineProperty(window, "scrollY", { configurable: true, value: 300 });
-    fireEvent.scroll(window);
-    expect(screen.queryByRole("dialog", { name: "Narrow results reminder" })).toBeNull();
+      Object.defineProperty(window, "scrollY", { configurable: true, value: 300 });
+      fireEvent.scroll(window);
+      expect(screen.queryByRole("dialog", { name: "Narrow results reminder" })).toBeNull();
 
-    Object.defineProperty(window, "scrollY", { configurable: true, value: 700 });
-    fireEvent.scroll(window);
-    const reminder = screen.getByRole("dialog", { name: "Narrow results reminder" });
-    expect(reminder.textContent).toContain("Narrow these results");
-    expect(reminder.textContent).toContain("Describe what matters and focus this feed.");
+      Object.defineProperty(window, "scrollY", { configurable: true, value: 700 });
+      fireEvent.scroll(window);
+      const reminder = screen.getByRole("dialog", { name: "Narrow results reminder" });
+      expect(reminder.textContent).toContain("Narrow these results");
+      expect(reminder.textContent).toContain("Describe what matters and focus this feed.");
 
-    fireEvent.click(within(reminder).getByRole("button", { name: "Narrow results" }));
-    expect(screen.queryByRole("dialog", { name: "Narrow results reminder" })).toBeNull();
-    expect(screen.getByLabelText("What should make a job a match?")).toBeTruthy();
-    expect(onDrawerOpenChange).toHaveBeenLastCalledWith(false);
+      fireEvent.click(within(reminder).getByRole("button", { name: "Narrow results" }));
+      expect(screen.queryByRole("dialog", { name: "Narrow results reminder" })).toBeNull();
+      expect(screen.getByLabelText("What should make a job a match?")).toBeTruthy();
+      expect(onDrawerOpenChange).toHaveBeenLastCalledWith(false);
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalledWith({ behavior, block: "start" }));
+      expect(matchMedia).toHaveBeenCalledWith("(prefers-reduced-motion: reduce)");
+    } finally {
+      matchMedia.mockRestore();
+      scrollIntoView.mockRestore();
+    }
   });
 
   it("uses the scroll reminder as a compact Pro prompt for free accounts", () => {

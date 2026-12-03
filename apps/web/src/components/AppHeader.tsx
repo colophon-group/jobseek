@@ -1,7 +1,8 @@
 "use client";
 
-import { Suspense } from "react";
+import { Suspense, type ComponentProps } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { Trans } from "@lingui/react/macro";
 import { useLingui } from "@lingui/react/macro";
 import * as Tooltip from "@radix-ui/react-tooltip";
@@ -20,13 +21,33 @@ import { UserAvatar } from "@/components/UserAvatar";
 const iconBtnClass =
   "inline-flex items-center justify-center rounded-md p-1.5 text-foreground hover:bg-border-soft transition-colors cursor-pointer";
 
+type SectionLinkProps = ComponentProps<typeof Link> & { href: string };
+
+function CurrentSectionLink(props: SectionLinkProps) {
+  const pathname = usePathname();
+  const current = pathname === props.href
+    ? "page"
+    : pathname?.startsWith(`${props.href}/`)
+      ? "location"
+      : undefined;
+  return <Link {...props} aria-current={current} />;
+}
+
+function SectionLink(props: SectionLinkProps) {
+  return (
+    <Suspense fallback={<Link {...props} />}>
+      <CurrentSectionLink {...props} />
+    </Suspense>
+  );
+}
+
 function NavIcon({ href, label, children }: { href: string; label: string; children: React.ReactNode }) {
   return (
     <Tooltip.Root>
       <Tooltip.Trigger asChild>
-        <Link href={href} prefetch={false} className={iconBtnClass} aria-label={label}>
+        <SectionLink href={href} prefetch={false} className={`${iconBtnClass} aria-[current]:bg-border-soft aria-[current]:ring-1 aria-[current]:ring-inset aria-[current]:ring-divider`} aria-label={label}>
           {children}
-        </Link>
+        </SectionLink>
       </Tooltip.Trigger>
       <Tooltip.Portal>
         <Tooltip.Content className={tooltipClass} sideOffset={6}>
@@ -39,10 +60,10 @@ function NavIcon({ href, label, children }: { href: string; label: string; child
 
 function BottomBarLink({ href, label, children }: { href: string; label: string; children: React.ReactNode }) {
   return (
-    <Link href={href} prefetch={false} className="flex h-full min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 py-1 text-foreground transition-colors hover:text-muted">
+    <SectionLink href={href} prefetch={false} className="flex h-full min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 py-1 text-foreground transition-colors hover:text-muted aria-[current]:bg-border-soft aria-[current]:font-semibold">
       {children}
       <span className="line-clamp-2 min-h-5 max-w-full text-center text-[9px] leading-[10px]">{label}</span>
-    </Link>
+    </SectionLink>
   );
 }
 
@@ -89,7 +110,7 @@ export function AppHeader() {
       disabled={!canRetry || isRefreshing}
       aria-label={retryLabel}
       title={unavailableLabel}
-      className="flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-md p-1.5 text-[9px] leading-[10px] text-foreground hover:bg-border-soft disabled:opacity-50 cursor-pointer disabled:cursor-default md:flex-row md:gap-1.5 md:text-xs md:leading-normal"
+      className="flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-md p-1.5 text-[9px] leading-[10px] text-foreground hover:bg-border-soft data-[highlighted]:bg-border-soft disabled:opacity-50 cursor-pointer disabled:cursor-default md:flex-row md:gap-1.5 md:text-xs md:leading-normal"
     >
       <RotateCw size={16} aria-hidden="true" />
       <span className="line-clamp-2 text-center">{retryLabel}</span>
@@ -135,7 +156,7 @@ export function AppHeader() {
       )}
       <DropdownMenu.Separator className="my-1 h-px bg-border-soft" />
       <DropdownMenu.Item
-        className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none hover:bg-border-soft"
+        className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none hover:bg-border-soft data-[highlighted]:bg-border-soft"
         onSelect={handleSignOut}
       >
         <LogOut size={16} />

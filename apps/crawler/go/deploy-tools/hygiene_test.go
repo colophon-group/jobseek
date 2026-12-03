@@ -97,6 +97,50 @@ func TestHygieneRefusesIncompleteHostEvidence(t *testing.T) {
 	}
 }
 
+func TestHygieneRecognizesOnlyTheAttachedNarrowedWorker(t *testing.T) {
+	image := "node:24-alpine@sha256:" + strings.Repeat("a", 64)
+	running := "ActiveState=active\nSubState=running\nFragmentPath=/etc/systemd/system/jobseek-ai-filter-refresh.service\nMainPID=123\n"
+	args := "/usr/bin/docker\x00run\x00--rm\x00--name\x00jobseek-narrowed-worker\x00" + image + "\x00node\x00/app/worker.mjs\x00"
+	now := time.Date(2026, time.July, 20, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, unit, process string
+		findings            int
+	}{
+		{"attached", running, args, 0},
+		{"inactive", strings.Replace(running, "SubState=running", "SubState=dead", 1), args, 1},
+		{"different-container", running, strings.Replace(args, "jobseek-narrowed-worker", "unrelated", 1), 1},
+		{"different-image", running, strings.Replace(args, image, "node:24-alpine@sha256:"+strings.Repeat("b", 64), 1), 1},
+		{"unavailable-process", running, "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			command := func(_ context.Context, name string, args ...string) ([]byte, error) {
+				switch name + " " + strings.Join(args, " ") {
+				case "docker ps -q":
+					return []byte("worker"), nil
+				case "docker inspect worker":
+					return fmt.Appendf(nil, `[{"Id":"worker","Name":"/jobseek-narrowed-worker","Config":{"Image":%q},"State":{"StartedAt":"2026-07-18T12:00:00Z"}}]`, image), nil
+				case "systemctl show jobseek-ai-filter-refresh.service --property=ActiveState --property=SubState --property=FragmentPath --property=MainPID --no-pager":
+					return []byte(tc.unit), nil
+				case "cat /proc/123/cmdline":
+					if tc.process == "" {
+						return nil, os.ErrNotExist
+					}
+					return []byte(tc.process), nil
+				case "systemctl list-units --type=service --state=active --no-legend --plain":
+					return nil, nil
+				default:
+					t.Fatalf("unexpected inventory command %s %v", name, args)
+					return nil, nil
+				}
+			}
+			findings, err := inspectHostHygiene(context.Background(), command, now, 1e6, 86400)
+			if err != nil || len(findings) != tc.findings {
+				t.Fatal(findings, err)
+			}
+		})
+	}
+}
+
 func TestHygieneEmptyInventoryDoesNotInspectOrMutate(t *testing.T) {
 	calls := []string{}
 	command := func(_ context.Context, name string, args ...string) ([]byte, error) {

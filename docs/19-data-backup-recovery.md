@@ -401,8 +401,12 @@ growing spool as urgent. PostgreSQL preserves unarchived WAL, so an archive
 failure can consume the already constrained data Volume.
 
 Treat the repository itself as a bounded operational filesystem. Healthy
-steady state is at least 35% free; the critical control also forecasts its
-seven-day free-space trend. If retention is wrong or the repository is full:
+steady state is at least 35% free. The critical rule retains that immediate
+threshold and forecasts exhaustion within seven days from the last seven days
+of daily low-water marks. Each mark is the lowest free space in a rolling
+24-hour window, sampled every six hours. This covers the daily backup and
+expiration cycle and makes the forecast insensitive to predictable hourly WAL
+growth between expiration runs. If retention is wrong or the repository is full:
 
 1. preserve `pgbackrest info --output=json`, filesystem, backup-status, WAL,
    and container evidence;

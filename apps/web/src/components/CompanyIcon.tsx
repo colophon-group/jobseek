@@ -48,11 +48,11 @@ export function CompanyIcon({ icon, alt, size, className = "" }: CompanyIconProp
     );
   }
   return (
-    <div
+    <span
       aria-hidden="true"
       className={`flex items-center justify-center bg-border-soft text-muted ${base} ${className}`.trim()}
     >
       <Building2 size={fallback} />
-    </div>
+    </span>
   );
 }

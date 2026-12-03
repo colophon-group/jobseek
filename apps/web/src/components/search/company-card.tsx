@@ -199,7 +199,7 @@ function CompanyCardImpl({ locale = "en", result, keywords, locationIds, locatio
               </span>
             )}
             {posting.locations.length > 0 && (
-              <span className={`shrink-0 text-xs text-muted ${posting.locations[0].geoType && posting.locations[0].geoType !== "city" ? "italic" : ""}`}>
+              <span className={`max-w-[30%] shrink-0 truncate text-xs text-muted ${posting.locations[0].geoType && posting.locations[0].geoType !== "city" ? "italic" : ""}`}>
                 {posting.locations[0].name}
                 {posting.locations.length > 1 && ` +${posting.locations.length - 1}`}
               </span>

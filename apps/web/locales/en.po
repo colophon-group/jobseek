@@ -4226,6 +4226,12 @@ msgstr "Please log in and try again."
 msgid "settings.account.loginRequired"
 msgstr "Please log in to manage your account settings."
 
+#. Message when user must log in to manage email settings
+#. js-lingui-explicit-id
+#: src/components/settings/account/LoginPrompt.tsx
+msgid "settings.email.loginRequired"
+msgstr "Please log in to manage your email settings."
+
 #. Posting not found message
 #. js-lingui-explicit-id
 #: src/components/search/job-detail-dialog.tsx

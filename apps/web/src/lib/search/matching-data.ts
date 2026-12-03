@@ -15,7 +15,7 @@ function memo<T>(key: unknown[], operation: () => Promise<T>): Promise<T> {
   return pending;
 }
 
-import { fetchIndexedPostingDetail } from "./typesense-posting-detail";
+import { fetchIndexedPostingDetail, type IndexedPostingDetail } from "./typesense-posting-detail";
 import { fetchLocationDocumentsBySlugs, fetchLocationDocumentsByIds,
   fetchOccupationDocuments, fetchSeniorityDocuments, fetchTechnologyDocuments } from "./typesense-taxonomy";
 import { db } from "@/db";
@@ -29,7 +29,7 @@ export interface PostingDetail {
   id: string;
   title: string | null;
   company: { id: string; name: string; slug: string; logo: string | null; icon: string | null };
-  locations: { id: number; name: string; type: string; geoType?: string; parentName?: string }[];
+  locations: IndexedPostingDetail["locations"];
   employmentType: string | null;
   experienceMin: number | null;
   experienceMax: number | null;

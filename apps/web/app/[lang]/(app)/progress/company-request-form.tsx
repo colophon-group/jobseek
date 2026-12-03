@@ -23,7 +23,7 @@ const errorMessages = {
   unknown: msg({ id: "app.home.request.error.unknown", comment: "Generic error when company request fails", message: "Something went wrong. Please try again." }),
 } as const;
 
-export function CompanyRequestForm({ locale }: { locale: string }) {
+export function CompanyRequestForm({ locale, labelId }: { locale: string; labelId: string }) {
   const { _: t } = useLingui();
   const [state, action, isPending] = useActionState(requestCompany, null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -85,6 +85,7 @@ export function CompanyRequestForm({ locale }: { locale: string }) {
             }))}
             className="w-full rounded-md border border-divider bg-background px-3 py-1.5 text-sm text-foreground outline-none focus:border-primary"
             disabled={isPending}
+            aria-labelledby={labelId}
             aria-invalid={errorMessage ? true : undefined}
             aria-describedby={errorMessage ? errorId : undefined}
           />

@@ -4226,6 +4226,12 @@ msgstr "Veuillez vous connecter puis réessayer."
 msgid "settings.account.loginRequired"
 msgstr "Connecte-toi pour gérer les paramètres de ton compte."
 
+#. Message when user must log in to manage email settings
+#. js-lingui-explicit-id
+#: src/components/settings/account/LoginPrompt.tsx
+msgid "settings.email.loginRequired"
+msgstr "Connecte-toi pour gérer tes paramètres d’e-mail."
+
 #. Posting not found message
 #. js-lingui-explicit-id
 #: src/components/search/job-detail-dialog.tsx

@@ -529,6 +529,23 @@ Typesense restart, collection rebuild, or search downtime is required. The
 design rationale and exact bounded contract are in
 [`03-crawler-architecture.md`](03-crawler-architecture.md#payload-comparison-design).
 
+### Live search cache trial
+
+The protected [Typesense host workflow](../.github/workflows/deploy-typesense-host.yml)
+supports `reduce-search-cache` and `restore-search-cache`. These set the
+running 27.1 response cache to 256 and 1,000 entries respectively via the
+loopback configuration API. The action requires a healthy service with the
+reviewed image, the default startup capacity, and no pending backup contract.
+It verifies health and the same container/process generation after the request.
+Either action expires at the next process restart. Snapshot and deployment
+state remain under their existing locks.
+
+Record process RSS, allocator allocated and active memory, cgroup peak and
+OOM events, search latency, and exporter lag before and after the change.
+Compare during representative search and import traffic. Restore the default
+if search latency regresses. A successful configuration acknowledgement and
+short health sample do not establish that the memory incident is resolved.
+
 ## Web App Integration
 
 - `TypesenseSearchProvider` implements the `SearchProvider` interface, replacing `PostgresSearchProvider` (one-shot cutover)

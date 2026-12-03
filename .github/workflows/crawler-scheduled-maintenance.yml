@@ -39,8 +39,18 @@ on:
           - refresh-typesense
           - backfill-typesense
           - verify-typesense-taxonomies
+          - inspect-removed-board-postings
+          - repair-removed-board-postings
       expected_crawler_revision:
         description: "For exact-revision tasks, live crawler deployment SHA to attest"
+        required: false
+        type: string
+      removed_board_cutoff:
+        description: "For removed-board tasks, last-seen UTC cutoff at least seven days old"
+        required: false
+        type: string
+      removed_board_plan_sha:
+        description: "For repair, the exact SHA-256 receipt from the inspect task"
         required: false
         type: string
 
@@ -86,6 +96,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_TASK: ${{ inputs.task }}
           INPUT_EXPECTED_CRAWLER_REVISION: ${{ inputs.expected_crawler_revision }}
+          INPUT_REMOVED_BOARD_CUTOFF: ${{ inputs.removed_board_cutoff }}
+          INPUT_REMOVED_BOARD_PLAN_SHA: ${{ inputs.removed_board_plan_sha }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
@@ -95,7 +107,7 @@ jobs:
             task=refresh-typesense
             expected_revision=""
           fi
-          if [[ "$task" == backfill-typesense || "$task" == verify-typesense-taxonomies ]]; then
+          if [[ "$task" == backfill-typesense || "$task" == verify-typesense-taxonomies || "$task" == *-removed-board-postings ]]; then
             [[ "$expected_revision" =~ ^[0-9a-f]{40}$ ]] || {
               echo "${task} requires a full expected_crawler_revision" >&2
               exit 1
@@ -104,8 +116,23 @@ jobs:
             echo "expected_crawler_revision is valid only for exact-revision tasks" >&2
             exit 1
           fi
-          echo "task=$task" >> "$GITHUB_OUTPUT"
-          echo "expected_revision=$expected_revision" >> "$GITHUB_OUTPUT"
+          if [[ "$task" == *-removed-board-postings ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main ]]
+            [[ "$INPUT_REMOVED_BOARD_CUTOFF" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
+            if [[ "$task" == repair-removed-board-postings ]]; then
+              [[ "$INPUT_REMOVED_BOARD_PLAN_SHA" =~ ^[0-9a-f]{64}$ ]]
+            else
+              [[ -z "$INPUT_REMOVED_BOARD_PLAN_SHA" ]]
+            fi
+          else
+            [[ -z "$INPUT_REMOVED_BOARD_CUTOFF" && -z "$INPUT_REMOVED_BOARD_PLAN_SHA" ]]
+          fi
+          {
+            echo "removed_board_cutoff=$INPUT_REMOVED_BOARD_CUTOFF"
+            echo "removed_board_plan_sha=$INPUT_REMOVED_BOARD_PLAN_SHA"
+            echo "task=$task"
+            echo "expected_revision=$expected_revision"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Run via SSH
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
@@ -113,7 +140,7 @@ jobs:
           host: ${{ secrets.HETZNER_HOST }}
           username: deploy
           key: ${{ secrets.HETZNER_SSH_KEY }}
-          envs: GITHUB_SHA,EXPECTED_CRAWLER_REVISION
+          envs: GITHUB_SHA,EXPECTED_CRAWLER_REVISION,REMOVED_BOARD_CUTOFF,REMOVED_BOARD_PLAN_SHA
           # A full production re-index currently takes about 45 minutes.
           # Allow the two-hour host-lock wait plus the bounded four-hour
           # operation and leave cleanup headroom beyond ssh-action's default.
@@ -128,13 +155,33 @@ jobs:
             source "/tmp/jobseek-crawler-maintenance/${GITHUB_SHA}/crawler/scripts/native-deploy-tools.sh"
             initialize_native_deploy_tools "/tmp/jobseek-crawler-maintenance/${GITHUB_SHA}/crawler/scripts" "$GITHUB_SHA"
             read_exact_env() {
-              key="$1"
-              mapfile -t matches < <(sed -n "s/^${key}=//p" /home/deploy/.env 2>/dev/null)
+              local key="$1" file="${2:-/home/deploy/.env}"
+              local -a matches
+              mapfile -t matches < <(sed -n "s/^${key}=//p" "$file" 2>/dev/null)
               [[ ${#matches[@]} -eq 1 && -n "${matches[0]}" ]] || {
                 echo "Crawler deployment identity is missing or duplicated: ${key}" >&2
                 return 1
               }
               printf '%s' "${matches[0]}"
+            }
+
+            verify_removed_board_release() {
+              local release="$1" expected_revision="$2" expected_image="$3"
+              local manifest="$release/release.manifest" member digest_key expected_digest
+              [[ -f "$manifest" && ! -L "$manifest" ]] || return 1
+              [[ "$(read_exact_env RELEASE_FORMAT_VERSION "$manifest")" == 3 ]] || return 1
+              for member in environment.env success.env; do
+                [[ -f "$release/$member" && ! -L "$release/$member" ]] || return 1
+                case "$member" in
+                  environment.env) digest_key=ENVIRONMENT_SHA256 ;;
+                  success.env) digest_key=SUCCESS_SHA256 ;;
+                esac
+                expected_digest="$(read_exact_env "$digest_key" "$manifest")" || return 1
+                [[ "$expected_digest" =~ ^[0-9a-f]{64}$ &&
+                  "$expected_digest" == "$(sha256sum "$release/$member" | cut -d' ' -f1)" ]] || return 1
+                [[ "$(read_exact_env JOBSEEK_DEPLOY_REVISION "$release/$member")" == "$expected_revision" &&
+                  "$(read_exact_env CRAWLER_IMAGE_REF "$release/$member")" == "$expected_image" ]] || return 1
+              done
             }
             # The SSH action embeds forwarded environment values in its remote
             # shell command line. Read Grafana credentials from the host's
@@ -155,7 +202,7 @@ jobs:
             maintenance_status=0
             RUNTIME_ENV=""
 
-            if [[ "$TASK" == backfill-typesense || "$TASK" == verify-typesense-taxonomies ]]; then
+            if [[ "$TASK" == backfill-typesense || "$TASK" == verify-typesense-taxonomies || "$TASK" == *-removed-board-postings ]]; then
               active_revision="$(read_exact_env JOBSEEK_DEPLOY_REVISION)"
               [[ "$EXPECTED_CRAWLER_REVISION" =~ ^[0-9a-f]{40}$ ]]
               [[ "$active_revision" == "$EXPECTED_CRAWLER_REVISION" ]] || {
@@ -181,6 +228,32 @@ jobs:
               fi
             fi
 
+            mount_args=()
+            runtime_env_source=/home/deploy/.env
+            maintenance_issue=2630
+            if [[ "$TASK" == *-removed-board-postings ]]; then
+              maintenance_issue=6158
+              release_root=/home/deploy/.crawler-release-generations
+              release="$(readlink /home/deploy/.crawler-active-release)"
+              [[ -d "$release_root" && ! -L "$release_root" && "$release" == "$release_root/"* ]]
+              [[ "${release#"$release_root/"}" =~ ^[a-zA-Z0-9._-]+$ ]]
+              [[ -d "$release" && ! -L "$release" && -d "$release/data" && ! -L "$release/data" ]]
+              if ! verify_removed_board_release "$release" "$active_revision" "$image"; then
+                echo "Selected crawler release does not match the verified runtime" >&2
+                exit 1
+              fi
+              runtime_env_source="$release/environment.env"
+              for member in data-files.sha256 data/boards.csv; do
+                [[ -f "$release/$member" && ! -L "$release/$member" ]]
+              done
+              mapfile -t data_sha < <(sed -n 's/^DATA_FILES_SHA256=//p' "$release/release.manifest")
+              [[ "${#data_sha[@]}" -eq 1 && "${data_sha[0]}" =~ ^[0-9a-f]{64}$ ]]
+              [[ "$(sha256sum "$release/data-files.sha256" | cut -d' ' -f1)" == "${data_sha[0]}" ]]
+              mapfile -t boards_sha < <(sed -nE 's/^([0-9a-f]{64})  (\.\/)?boards\.csv$/\1/p' "$release/data-files.sha256")
+              [[ "${#boards_sha[@]}" -eq 1 ]]
+              mount_args=(--mount "type=bind,src=$release/data/boards.csv,dst=/run/jobseek-boards.csv,readonly")
+            fi
+
             cleanup() {
               status=$?
               trap - EXIT HUP INT TERM
@@ -203,14 +276,14 @@ jobs:
               TYPESENSE_PROTOCOL
               TYPESENSE_OPERATIONS_KEY
             )
+            if [[ "$TASK" == *-removed-board-postings ]]; then
+              required_env=(LOCAL_DATABASE_URL)
+            fi
             for key in "${required_env[@]}"; do
-              mapfile -t matches < <(grep -E "^${key}=" /home/deploy/.env || true)
-              if [[ ${#matches[@]} -ne 1 || -z "${matches[0]#*=}" ]]; then
-                echo "ERROR: required maintenance variable ${key} is missing or duplicated" >&2
-                exit 1
-              fi
-              printf '%s\n' "${matches[0]}" >>"$RUNTIME_ENV"
+              value="$(read_exact_env "$key" "$runtime_env_source")"
+              printf '%s=%s\n' "$key" "$value" >>"$RUNTIME_ENV"
             done
+            unset value
             printf '%s\n' \
               'CRAWLER_DB_ROLE=maintenance' \
               'CRAWLER_DB_POOL_MIN=0' \
@@ -221,7 +294,7 @@ jobs:
             # a cancelled or timed-out older SSH session. Refuse to overlap it
             # with another Typesense maintenance operation.
             if docker ps --format '{{.Names}}' \
-              | grep -Eq '^crawler-(backfill-typesense|refresh-typesense|verify-typesense-taxonomies)-'; then
+              | grep -Eq '^crawler-(backfill-typesense|refresh-typesense|verify-typesense-taxonomies|inspect-removed-board-postings|repair-removed-board-postings)-'; then
               echo "Another Typesense maintenance container is already running" >&2
               maintenance_status=1
             else
@@ -244,6 +317,12 @@ jobs:
                 # Verification-only dispatch: prove the live taxonomy state
                 # without repeating a posting backfill or reconciliation.
                 operation_command=(go-typesense-exporter --verify-taxonomies)
+              elif [[ "$TASK" == *-removed-board-postings ]]; then
+                operation_budget=120
+                operation_command=(go-typesense-exporter --sweep-removed-board-postings /run/jobseek-boards.csv "${boards_sha[0]}" "$EXPECTED_CRAWLER_REVISION" "$REMOVED_BOARD_CUTOFF")
+                if [[ "$TASK" == repair-removed-board-postings ]]; then
+                  operation_command+=("$REMOVED_BOARD_PLAN_SHA")
+                fi
               else
                 echo "Unsupported maintenance task" >&2
                 exit 1
@@ -257,9 +336,10 @@ jobs:
                 --label com.docker.compose.container-number=1 \
                 --label com.docker.compose.oneoff=True \
                 --label "jobseek.maintenance.operation=${TASK}" \
-                --label jobseek.maintenance.issue=2630 \
+                --label "jobseek.maintenance.issue=${maintenance_issue}" \
                 --label "jobseek.maintenance.revision=${GITHUB_SHA}" \
                 --label "jobseek.maintenance.budget-seconds=${operation_budget}" \
+                "${mount_args[@]}" \
                 "$image" \
                 "${operation_command[@]}" || maintenance_status=$?
             fi
@@ -279,3 +359,5 @@ jobs:
         env:
           GITHUB_SHA: ${{ github.sha }}
           EXPECTED_CRAWLER_REVISION: ${{ steps.task.outputs.expected_revision }}
+          REMOVED_BOARD_CUTOFF: ${{ steps.task.outputs.removed_board_cutoff }}
+          REMOVED_BOARD_PLAN_SHA: ${{ steps.task.outputs.removed_board_plan_sha }}

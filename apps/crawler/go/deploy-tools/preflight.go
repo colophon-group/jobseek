@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -13,11 +14,16 @@ import (
 	"time"
 )
 
+const (
+	preflightDataVolume       = `job="integrations/unix",host_role="postgresql",fstype="xfs",mountpoint="/mnt/HC_Volume_105256309"`
+	preflightBackupRepository = `job="integrations/unix",host_role="postgresql",fstype="cifs",mountpoint="/mnt/jobseek-postgresql-backups"`
+)
+
 var preflightQueries = []struct{ name, query string }{
 	{"sampler_age_seconds", `time() - max(jobseek_host_observability_last_collect_unixtime{host_role="postgresql"})`},
 	{"ready", `max(jobseek_postgresql_ready{host_role="postgresql"})`},
-	{"data_free_ratio", `max(node_filesystem_avail_bytes{job="integrations/unix",host_role="postgresql",fstype="xfs",mountpoint=~"/mnt/.*"}) / max(node_filesystem_size_bytes{job="integrations/unix",host_role="postgresql",fstype="xfs",mountpoint=~"/mnt/.*"})`},
-	{"repository_free_ratio", `max(node_filesystem_avail_bytes{job="integrations/unix",host_role="postgresql",fstype="cifs",mountpoint=~"/mnt/.*"}) / max(node_filesystem_size_bytes{job="integrations/unix",host_role="postgresql",fstype="cifs",mountpoint=~"/mnt/.*"})`},
+	{"data_free_ratio", `node_filesystem_avail_bytes{` + preflightDataVolume + `} / node_filesystem_size_bytes{` + preflightDataVolume + `}`},
+	{"repository_free_ratio", `node_filesystem_avail_bytes{` + preflightBackupRepository + `} / node_filesystem_size_bytes{` + preflightBackupRepository + `}`},
 	{"emergency_reserve_bytes", `max(jobseek_postgresql_emergency_reserve_bytes{host_role="postgresql"})`},
 	{"backup_attempt_success", `max(jobseek_backup_last_attempt_success{host_role="postgresql",service="postgresql"})`},
 	{"backup_age_seconds", `time() - max(jobseek_backup_last_success_unixtime{host_role="postgresql",service="postgresql"})`},
@@ -88,8 +94,14 @@ func postgresPreflight(ctx context.Context, remote, username, password string) e
 				Result []struct{ Value []json.RawMessage }
 			}
 		}
-		if json.Unmarshal(body, &result) != nil || result.Status != "success" || len(result.Data.Result) != 1 || len(result.Data.Result[0].Value) != 2 {
-			return errors.New("PostgreSQL telemetry did not return exactly one scalar")
+		if json.Unmarshal(body, &result) != nil || result.Status != "success" {
+			return fmt.Errorf("PostgreSQL telemetry %s returned an invalid response", query.name)
+		}
+		if len(result.Data.Result) != 1 {
+			return fmt.Errorf("PostgreSQL telemetry %s returned %d results, expected one", query.name, len(result.Data.Result))
+		}
+		if len(result.Data.Result[0].Value) != 2 {
+			return fmt.Errorf("PostgreSQL telemetry %s returned an invalid scalar", query.name)
 		}
 		raw := result.Data.Result[0].Value[1]
 		var text string

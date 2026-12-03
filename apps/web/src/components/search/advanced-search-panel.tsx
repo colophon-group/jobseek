@@ -173,6 +173,8 @@ export function AdvancedSearchPanel({
   return (
     <>
       <button
+        type="button"
+        aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
         className="col-start-1 row-start-1 inline-flex cursor-pointer items-center gap-1.5 self-start justify-self-start text-xs text-muted transition-colors hover:text-foreground"
       >
@@ -184,6 +186,8 @@ export function AdvancedSearchPanel({
       {expanded && (
         <div className="col-span-full row-start-3 flex w-full flex-wrap items-center gap-2 md:row-start-2">
           <button
+            type="button"
+            aria-haspopup="dialog"
             onClick={() => setLocationModalOpen(true)}
             onMouseEnter={handleLocationHover}
             onFocus={handleLocationHover}
@@ -193,40 +197,40 @@ export function AdvancedSearchPanel({
             <MapPin size={14} className="shrink-0 text-muted" />
             {t({ id: "search.advanced.location", comment: "Label for location filter in advanced search", message: "Location" })}
           </button>
-          <button onClick={() => setOccupationModalOpen(true)} className={btnClass}>
+          <button type="button" aria-haspopup="dialog" onClick={() => setOccupationModalOpen(true)} className={btnClass}>
             <Briefcase size={14} className="shrink-0 text-muted" />
             {t({ id: "search.advanced.role", comment: "Label for role/occupation filter in advanced search", message: "Role" })}
           </button>
-          <button onClick={() => setSeniorityModalOpen(true)} className={btnClass}>
+          <button type="button" aria-haspopup="dialog" onClick={() => setSeniorityModalOpen(true)} className={btnClass}>
             <BarChart3 size={14} className="shrink-0 text-muted" />
             {t({ id: "search.advanced.level", comment: "Label for seniority/level filter in advanced search", message: "Level" })}
           </button>
           {onAddTechnology && (
-            <button onClick={() => setTechnologyModalOpen(true)} className={btnClass}>
+            <button type="button" aria-haspopup="dialog" onClick={() => setTechnologyModalOpen(true)} className={btnClass}>
               <Code2 size={14} className="shrink-0 text-muted" />
               {t({ id: "search.advanced.technology", comment: "Label for technology filter in advanced search", message: "Technology" })}
             </button>
           )}
           {onToggleEmploymentType && (
-            <button onClick={() => setEmploymentTypeModalOpen(true)} className={btnClass}>
+            <button type="button" aria-haspopup="dialog" onClick={() => setEmploymentTypeModalOpen(true)} className={btnClass}>
               <CalendarDays size={14} className="shrink-0 text-muted" />
               {t({ id: "search.advanced.employmentType", comment: "Label for employment type filter in advanced search", message: "Type" })}
             </button>
           )}
           {onToggleWorkMode && (
-            <button onClick={() => setWorkModeModalOpen(true)} className={btnClass}>
+            <button type="button" aria-haspopup="dialog" onClick={() => setWorkModeModalOpen(true)} className={btnClass}>
               <Home size={14} className="shrink-0 text-muted" />
               {t({ id: "search.advanced.workMode", comment: "Label for work-mode (onsite/hybrid/remote) filter in advanced search", message: "Work mode" })}
             </button>
           )}
           {onSalaryChange && (
-            <button onClick={() => setSalaryModalOpen(true)} className={btnClass}>
+            <button type="button" aria-haspopup="dialog" onClick={() => setSalaryModalOpen(true)} className={btnClass}>
               <DollarSign size={14} className="shrink-0 text-muted" />
               {t({ id: "search.advanced.salary", comment: "Label for salary filter in advanced search", message: "Salary" })}
             </button>
           )}
           {onExperienceChange && (
-            <button onClick={() => setExperienceModalOpen(true)} className={btnClass}>
+            <button type="button" aria-haspopup="dialog" onClick={() => setExperienceModalOpen(true)} className={btnClass}>
               <Clock size={14} className="shrink-0 text-muted" />
               {t({ id: "search.advanced.experience", comment: "Label for experience filter in advanced search", message: "Experience" })}
             </button>

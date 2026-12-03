@@ -2,7 +2,11 @@
 
 import type { MouseEvent, ReactNode } from "react";
 
-export function ArticleJumpLink({ href, children }: { href: `#${string}`; children: ReactNode }) {
+export function ArticleJumpLink({ href, children, className }: {
+  href: `#${string}`;
+  children: ReactNode;
+  className?: string;
+}) {
   function jumpToSection(event: MouseEvent<HTMLAnchorElement>) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 
@@ -20,5 +24,5 @@ export function ArticleJumpLink({ href, children }: { href: `#${string}`; childr
     if (window.location.hash !== href) window.history.pushState(null, "", href);
   }
 
-  return <a href={href} onClick={jumpToSection}>{children}</a>;
+  return <a href={href} className={className} onClick={jumpToSection}>{children}</a>;
 }

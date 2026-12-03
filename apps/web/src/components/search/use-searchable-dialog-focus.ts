@@ -2,24 +2,16 @@
 
 import { useCallback, useRef } from "react";
 
-/** Focus the primary search input when a searchable Radix dialog opens. */
-export function useSearchableDialogFocus() {
-  const searchInputRef = useRef<HTMLInputElement>(null);
+/** Restore the opener for controlled Radix dialogs whose trigger is external. */
+export function useDialogFocusRestore() {
   const restoreFocusElementRef = useRef<HTMLElement | null>(null);
 
-  const focusSearchInputOnOpen = useCallback((event: Event) => {
-    if (typeof document !== "undefined") {
-      const activeElement = document.activeElement;
-      restoreFocusElementRef.current =
-        activeElement instanceof HTMLElement && activeElement !== document.body
-          ? activeElement
-          : null;
-    }
-
-    const input = searchInputRef.current;
-    if (!input) return;
-    event.preventDefault();
-    input.focus();
+  const rememberTriggerFocusOnOpen = useCallback(() => {
+    const activeElement = document.activeElement;
+    restoreFocusElementRef.current =
+      activeElement instanceof HTMLElement && activeElement !== document.body
+        ? activeElement
+        : null;
   }, []);
 
   const restoreTriggerFocusOnClose = useCallback((event: Event) => {
@@ -30,6 +22,22 @@ export function useSearchableDialogFocus() {
     event.preventDefault();
     restoreTarget.focus();
   }, []);
+
+  return { rememberTriggerFocusOnOpen, restoreTriggerFocusOnClose };
+}
+
+/** Focus the primary search input when a searchable Radix dialog opens. */
+export function useSearchableDialogFocus() {
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const { rememberTriggerFocusOnOpen, restoreTriggerFocusOnClose } = useDialogFocusRestore();
+
+  const focusSearchInputOnOpen = useCallback((event: Event) => {
+    rememberTriggerFocusOnOpen();
+    const input = searchInputRef.current;
+    if (!input) return;
+    event.preventDefault();
+    input.focus();
+  }, [rememberTriggerFocusOnOpen]);
 
   return {
     searchInputRef,

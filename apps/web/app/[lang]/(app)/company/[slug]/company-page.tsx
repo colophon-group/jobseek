@@ -348,6 +348,7 @@ export function CompanyPage({
   useEffect(() => {
     setPageActions({
       addLocation: (loc) => {
+        if (locationsRef.current.some((item) => item.id === loc.id)) return;
         const updated = [...locationsRef.current, loc];
         setLocations(updated);
 
@@ -355,6 +356,7 @@ export function CompanyPage({
         runSearch();
       },
       addOccupation: (occ) => {
+        if (occupationsRef.current.some((item) => item.id === occ.id)) return;
         const updated = [...occupationsRef.current, occ];
         setOccupations(updated);
 
@@ -362,6 +364,7 @@ export function CompanyPage({
         runSearch();
       },
       addSeniority: (sen) => {
+        if (senioritiesRef.current.some((item) => item.id === sen.id)) return;
         const updated = [...senioritiesRef.current, sen];
         setSeniorities(updated);
 
@@ -369,6 +372,7 @@ export function CompanyPage({
         runSearch();
       },
       addTechnology: (tech) => {
+        if (technologiesRef.current.some((item) => item.id === tech.id)) return;
         const updated = [...technologiesRef.current, tech];
         setTechnologies(updated);
 

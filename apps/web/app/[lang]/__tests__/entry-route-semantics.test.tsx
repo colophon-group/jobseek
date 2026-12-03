@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
 
@@ -8,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   replace: vi.fn(),
   searchParams: new URLSearchParams(),
+  sendVerificationEmail: vi.fn(),
   verifyEmail: vi.fn(() => new Promise(() => {})),
 }));
 
@@ -35,7 +37,7 @@ vi.mock("@/lib/auth-client", () => ({
   authClient: {
     requestPasswordReset: vi.fn(),
     resetPassword: vi.fn(),
-    sendVerificationEmail: vi.fn(),
+    sendVerificationEmail: mocks.sendVerificationEmail,
     verifyEmail: mocks.verifyEmail,
     signIn: {
       email: vi.fn(),
@@ -143,6 +145,26 @@ describe("entry-route page semantics", () => {
   it("gives /en/verify-email one main landmark and one descriptive H1 while loading", () => {
     mocks.searchParams.set("token", "test-token");
     renderAuthRoute(<VerifyEmailPage />, true);
+  });
+
+  it("preserves the post-auth destination when resending and after verification", async () => {
+    const returnPath = "/en/settings/billing";
+    sessionStorage.setItem("verify-email", "person@example.com");
+    mocks.searchParams.set("next", returnPath);
+    mocks.sendVerificationEmail.mockResolvedValueOnce({ error: null });
+    const { unmount } = render(<CheckEmailPage />);
+    await userEvent.click(screen.getByRole("button", { name: "Resend verification email" }));
+    expect(mocks.sendVerificationEmail).toHaveBeenCalledWith({
+      email: "person@example.com",
+      callbackURL: returnPath,
+    });
+    unmount();
+
+    mocks.searchParams.set("token", "test-token");
+    mocks.verifyEmail.mockResolvedValueOnce({ error: null });
+    render(<VerifyEmailPage />);
+    const continueLink = await screen.findByRole("link", { name: "Continue" });
+    expect(continueLink.getAttribute("href")).toBe(returnPath);
   });
 
   it("gives /en/reset-password one main landmark and one descriptive H1", () => {
