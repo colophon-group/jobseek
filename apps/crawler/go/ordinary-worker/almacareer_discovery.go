@@ -45,7 +45,7 @@ func fetchAlmaInlineWidget(ctx context.Context, client *http.Client, o api.AlmaO
 		}
 		return api.AlmaWidget{}, response, nil
 	}
-	widget, _ := api.ExtractAlmaWidget(string(raw), true)
+	widget, _ := api.ExtractAlmaWidget(string(raw), true, o.PagePath)
 	return widget, response, nil
 }
 func fetchAlmaChunkWidget(ctx context.Context, client *http.Client, o api.AlmaOptions) (api.AlmaWidget, *GreenhouseResponse, error) {
@@ -71,7 +71,7 @@ func fetchAlmaChunkWidget(ctx context.Context, client *http.Client, o api.AlmaOp
 			}
 			continue
 		}
-		if widget, ok := api.ExtractAlmaWidget(string(raw), false); ok {
+		if widget, ok := api.ExtractAlmaWidget(string(raw), false, o.PagePath); ok {
 			return widget, response, nil
 		}
 	}
@@ -99,7 +99,7 @@ func resolveAlmaWidget(ctx context.Context, client *http.Client, o api.AlmaOptio
 			return api.AlmaWidget{}, response, &DiscoveryError{Kind: "provider_gone", Status: 404}
 		}
 		if e == nil {
-			if widget, ok := api.ExtractAlmaWidget(string(raw), false); ok {
+			if widget, ok := api.ExtractAlmaWidget(string(raw), false, o.PagePath); ok {
 				return widget, last, nil
 			}
 			widget, observed, e := fetchAlmaChunkWidget(ctx, client, o)
