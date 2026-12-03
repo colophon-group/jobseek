@@ -76,6 +76,7 @@ CREATE TABLE job_posting (
 INSERT INTO company VALUES ('00000000-0000-0000-0000-000000000010','Fixture Co','fixture-co',NULL);
 INSERT INTO job_posting (id,company_id,is_active,titles) VALUES
  ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000010',true,ARRAY['First']),
+ ('ee000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000010',false,ARRAY['Unbucketed']),
  ('ff000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000010',false,ARRAY['Last']);`)
 	if err != nil {
 		t.Fatal(err)
@@ -88,6 +89,8 @@ func TestReconciliationPostgresRepairFailureRestartAndFullProof(t *testing.T) {
 	var mutex sync.Mutex
 	documents := map[string]map[string]any{
 		"00000000-0000-0000-0000-000000000099": fixtureReconciliationDocument("00000000-0000-0000-0000-000000000099", "orphan"),
+		"ff000000-0000-0000-0000-000000000002": {"id": "ff000000-0000-0000-0000-000000000002", "is_active": false, "reconciliation_bucket": "ff"},
+		"ee000000-0000-0000-0000-000000000003": {"id": "ee000000-0000-0000-0000-000000000003", "is_active": false},
 		"legacy/orphan":                        {"id": "legacy/orphan", "is_active": false},
 	}
 	poison := true
@@ -134,6 +137,23 @@ func TestReconciliationPostgresRepairFailureRestartAndFullProof(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(document)
 				}
 			}
+		case r.Method == http.MethodDelete && r.URL.Path == "/collections/job_posting/documents":
+			filter := r.URL.Query().Get("filter_by")
+			ids, matched := strings.CutPrefix(filter, "id: [")
+			if !matched || !strings.HasSuffix(ids, "]") {
+				t.Errorf("unexpected bulk delete filter: %q", filter)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			deleted := 0
+			for _, id := range strings.Split(strings.TrimSuffix(ids, "]"), ",") {
+				if _, ok := documents[id]; ok {
+					deleted++
+					delete(documents, id)
+				}
+			}
+			deletes += deleted
+			fmt.Fprintf(w, `{"num_deleted":%d}`, deleted)
 		case r.Method == http.MethodDelete:
 			id := strings.TrimPrefix(r.URL.Path, "/collections/job_posting/documents/")
 			delete(documents, id)
@@ -179,24 +199,43 @@ func TestReconciliationPostgresRepairFailureRestartAndFullProof(t *testing.T) {
 	if err := database.conn.QueryRow(ctx, `SELECT next_partition FROM cross_store_reconciliation_state WHERE target='typesense'`).Scan(&partition); err != nil || partition != 1 {
 		t.Fatalf("resume did not advance once: %d %v", partition, err)
 	}
+	legacyRunID := summary.RunID
+	// Model the archive migration and an installation that bootstrapped using
+	// the exporter that still indexed inactive postings.
+	if _, err := database.conn.Exec(ctx, `
+ALTER TABLE cross_store_reconciliation_run ADD COLUMN active_postings_only boolean NOT NULL DEFAULT false;
+UPDATE cross_store_reconciliation_state SET bootstrap_complete=true WHERE target='typesense';`); err != nil {
+		t.Fatal(err)
+	}
 	options.Full, options.Fresh = true, true
 	summary, err = runReconciliation(ctx, database, index, options, refresh)
-	if err != nil || summary.Partitions != 256 || summary.Local != 2 || summary.Unresolved != 0 {
+	if err != nil || summary.Partitions != 256 || summary.Local != 1 || summary.Unresolved != 0 {
 		t.Fatalf("full proof failed: %+v %v", summary, err)
+	}
+	for runID, want := range map[string]bool{legacyRunID: false, summary.RunID: true} {
+		var activeOnly bool
+		err := database.conn.QueryRow(ctx, `SELECT active_postings_only FROM cross_store_reconciliation_run WHERE run_id=$1::uuid`, runID).Scan(&activeOnly)
+		if err != nil || activeOnly != want {
+			t.Fatalf("proof marker for %s = %t, want %t: %v", runID, activeOnly, want, err)
+		}
 	}
 	var bootstrap bool
 	var lastRows int
 	if err := database.conn.QueryRow(ctx, `SELECT next_partition,bootstrap_complete,last_local_rows,last_outcome FROM cross_store_reconciliation_state WHERE target='typesense'`).Scan(&partition, &bootstrap, &lastRows, &outcome); err != nil {
 		t.Fatal(err)
 	}
-	if partition != 0 || !bootstrap || lastRows != 2 || outcome != "repaired" {
+	if partition != 0 || !bootstrap || lastRows != 1 || outcome != "repaired" {
 		t.Fatalf("cycle proof not durable: %d %v %d %s", partition, bootstrap, lastRows, outcome)
 	}
 	mutex.Lock()
 	count, removed, written := len(documents), deletes, imports
 	mutex.Unlock()
-	if count != 2 || removed != 2 || written != 2 {
+	if count != 1 || removed != 4 || written != 1 {
 		t.Fatalf("unexpected index effects: documents=%d deletes=%d imports=%d", count, removed, written)
+	}
+	var archived int
+	if err := database.conn.QueryRow(ctx, `SELECT count(*) FROM job_posting WHERE NOT is_active`).Scan(&archived); err != nil || archived != 2 {
+		t.Fatalf("index repair modified retained rows: archived=%d error=%v", archived, err)
 	}
 	receipt, err := reconciliationReadinessReceipt(ctx, database, summary, strings.Repeat("a", 64))
 	if err != nil {
@@ -210,7 +249,7 @@ func TestReconciliationPostgresRepairFailureRestartAndFullProof(t *testing.T) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload["authoritativeCount"] != float64(2) || payload["partitions"] != float64(256) {
+	if payload["authoritativeCount"] != float64(1) || payload["partitions"] != float64(256) {
 		t.Fatalf("wrong readiness proof: %s", raw)
 	}
 	if _, err := database.conn.Exec(ctx, `UPDATE cross_store_reconciliation_run SET unresolved=1 WHERE run_id=$1::uuid`, summary.RunID); err != nil {

@@ -23,7 +23,6 @@ func TestSyncProjectionMatchesPythonProducer(t *testing.T) {
 		Companies    []syncCompanyRow          `json:"companies"`
 		Descriptions []syncCompanyDescription  `json:"descriptions"`
 		Counts       map[string]map[string]int `json:"counts"`
-		Year         map[string]int            `json:"year"`
 		Documents    taxonomyDocuments         `json:"documents"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -36,7 +35,7 @@ func TestSyncProjectionMatchesPythonProducer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	applySyncCounts(docs, fixture.Counts, fixture.Year)
+	applySyncCounts(docs, fixture.Counts)
 	for _, documents := range docs {
 		sort.Slice(documents, func(i, j int) bool { return documents[i]["id"].(string) < documents[j]["id"].(string) })
 	}

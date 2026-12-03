@@ -55,8 +55,8 @@ type Maps struct {
 const sortableAlphabet = "-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
 
 // candidateOrder reproduces typesense_candidate_order.py's 22-digit base-64
-// key and signed int64 UUID halves. Nil values clear the optional sort index
-// for inactive postings, matching the existing Typesense upsert semantics.
+// key and signed int64 UUID halves. The parity commands still project inactive
+// rows with nil sort fields. The production writer uses deletes for those rows.
 func candidateOrder(id string, active bool) (any, any, any, string, error) {
 	compact := strings.ReplaceAll(id, "-", "")
 	if len(compact) != 32 || strings.ToLower(compact) != compact {

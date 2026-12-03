@@ -114,7 +114,7 @@ func runReconciliation(ctx context.Context, d *reconciliationDatabase, index rec
 			resultErr = errors.Join(resultErr, errors.New("reconciliation advisory lock release failed"))
 		}
 	}()
-	if err := d.startRun(ctx, summary); err != nil {
+	if err := d.startRun(ctx, summary, options.Repair && options.Full && options.Fresh); err != nil {
 		return summary, err
 	}
 	finished := false
@@ -181,7 +181,7 @@ func runReconciliation(ctx context.Context, d *reconciliationDatabase, index rec
 			if err != nil {
 				return summary, err
 			}
-			if !complete {
+			if !complete || options.Fresh {
 				started := time.Now()
 				active, inactive, deleted, err := bootstrapReconciliation(ctx, d, index)
 				if err != nil {

@@ -187,11 +187,9 @@ by timestamp, high half, then low half exactly preserves canonical UUID order.
 The 22-character `candidate_order_key` remains stored but unindexed for exact
 per-hit validation in JavaScript, whose JSON numbers cannot represent arbitrary
 int64 values. The exporter and local development backfill emit all three values
-for active postings and explicit nulls for inactive postings. A delist removes
-the sortable values; a relist restores them on the normal upsert. Required
-candidate reads filter to active postings. All three fields are optional during
-the in-place transition, and a complete reconciliation checks both active and
-inactive payloads before activation.
+for active postings. A delist removes the search document, and a relist restores
+it with its sortable values on the normal upsert. Candidate reads continue to
+filter to active postings during the migration.
 
 The earlier sortable-string design was stopped after a 50,000-document
 production update showed concerning memory growth. Evidence is in
@@ -497,7 +495,7 @@ taxonomy documents, complete `crawler backfill-typesense`, and only then deploy
 the web reader. Verify the backfill before enabling the reader; there is no
 Supabase crawler-mirror fallback for missing contract fields.
 
-For local development/testing only:
+For local development/testing, backfill active postings into local Typesense.
 ```bash
 cd apps/crawler && uv run python ../../scripts/typesense-backfill-local.py [--limit N]
 ```
@@ -522,10 +520,11 @@ retained so mispaired fields cannot compare equal. Only exact unique detected
 counts plus aggregate payload mismatch counts enter durable state or telemetry.
 Missing/mismatched documents are rebuilt with the ordinary
 denormalization path and verified again before the cursor advances, while
-Typesense-only documents are deleted. During the first complete repair cycle,
-all authoritative local documents are upserted before a streamed unbucketed
-cleanup; cleanup fails closed if any unbucketed ID still exists locally. No
-Typesense restart, collection rebuild, or search downtime is required. The
+inactive and Typesense-only documents are deleted. During a fresh complete
+repair cycle, authoritative active documents are upserted before the streamed
+unbucketed cleanup. An unbucketed document whose ID is still active in
+PostgreSQL blocks cleanup until the projection is repaired. This runs against
+a healthy, serving Typesense instance. The
 design rationale and exact bounded contract are in
 [`03-crawler-architecture.md`](03-crawler-architecture.md#payload-comparison-design).
 
@@ -551,7 +550,7 @@ short health sample do not establish that the memory incident is resolved.
 - `TypesenseSearchProvider` implements the `SearchProvider` interface, replacing `PostgresSearchProvider` (one-shot cutover)
 - Job search, typeahead, browse-all modals, and watchlist posting queries go through active Typesense collections.
 - **Posting detail**: `getPostingDetail` retrieves the posting plus company/location/seniority documents from Typesense and builds the R2 description URL. Original salary amount, currency, and period are denormalized onto the posting document for this reader.
-- **Saved jobs**: `saved_job` owns an immutable posting/company snapshot. The snapshot is populated from Typesense for new saves and backfilled by migration for existing saves, so application history survives later removal of the Supabase `job_posting` mirror. List/detail readers refresh current `is_active` in one bounded Typesense query and retain the snapshot value for missing hits or outages.
+- **Saved jobs**: `saved_job` owns an immutable posting/company snapshot. The snapshot is populated from Typesense for new saves and backfilled by migration for existing saves, so application history survives later removal of the Supabase `job_posting` mirror. List/detail readers refresh current `is_active` in one bounded Typesense query. A complete lookup marks an absent posting closed. An unavailable or incomplete lookup retains the snapshot value.
 - **Company- and watchlist-facing reads**: company autocomplete, watchlist company search, watchlist posting lists/counts, the progress-page company/posting counters, and `getCompanyBySlug` read active Typesense collections. Shared-watchlist metadata is resolved by exact UUID from the web database; no Typesense discovery index is involved. These paths do not fall back to the Supabase crawler mirror. Authenticated watchlist metadata, company membership, and mutations remain in the web database.
 - **Location/taxonomy reads**: filter-chip slug resolution, descendant
   expansion, browse-all location/occupation/seniority/technology metadata,
