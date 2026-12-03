@@ -56,6 +56,9 @@ func testSyncRuntimeFixture(t *testing.T, dsn, schema string) {
 				if action == "upsert" {
 					docs[collection][id] = doc
 				} else {
+					if _, exists := doc["year_posting_count"]; exists {
+						t.Error("periodic count update included retired company field")
+					}
 					for key, value := range doc {
 						docs[collection][id][key] = value
 					}

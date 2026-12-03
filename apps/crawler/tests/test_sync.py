@@ -2595,17 +2595,13 @@ class TestRefreshTypesenseCounts:
 
         company_docs = next((docs for c, docs in captured_upserts if c == "company"), [])
         by_id = {d["id"]: d for d in company_docs}
-        assert by_id["co-mcdonalds"]["active_posting_count"] == 44161
-        assert by_id["co-mcdonalds"]["year_posting_count"] == 0
-        assert by_id["co-accenture"]["active_posting_count"] == 52273
-        assert by_id["co-accenture"]["year_posting_count"] == 0
-        assert by_id["co-zero"] == {
-            "id": "co-zero",
-            "active_posting_count": 0,
-            "year_posting_count": 0,
+        assert by_id == {
+            "co-mcdonalds": {"id": "co-mcdonalds", "active_posting_count": 44161},
+            "co-accenture": {"id": "co-accenture", "active_posting_count": 52273},
+            "co-zero": {"id": "co-zero", "active_posting_count": 0},
         }
 
-    async def test_refresh_clears_legacy_company_counts(self):
+    async def test_refresh_clears_active_counts_for_companies_without_matches(self):
         local_conn = _count_refresh_connection()
         client = MagicMock()
 
@@ -2633,17 +2629,14 @@ class TestRefreshTypesenseCounts:
         assert by_id["co-mcdonalds"] == {
             "id": "co-mcdonalds",
             "active_posting_count": 4,
-            "year_posting_count": 0,
         }
         assert by_id["co-accenture"] == {
             "id": "co-accenture",
             "active_posting_count": 0,
-            "year_posting_count": 0,
         }
         assert by_id["co-zero"] == {
             "id": "co-zero",
             "active_posting_count": 0,
-            "year_posting_count": 0,
         }
 
     async def test_completely_empty_facets_clear_every_retained_document(self):
@@ -2670,7 +2663,7 @@ class TestRefreshTypesenseCounts:
             for doc in docs:
                 assert doc["active_posting_count"] == 0
                 if collection == "company":
-                    assert doc["year_posting_count"] == 0
+                    assert "year_posting_count" not in doc
                 else:
                     assert doc["has_active_postings"] is False
 

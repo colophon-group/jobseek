@@ -2881,7 +2881,6 @@ async def refresh_typesense_counts(
         {
             "id": document_id,
             "active_posting_count": active_map.get(facet_value, 0),
-            "year_posting_count": 0,  # Clear the retired value on existing documents.
         }
         for document_id, facet_value in targets["company"].items()
     ]
