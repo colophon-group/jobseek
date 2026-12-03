@@ -7260,6 +7260,7 @@ studapart,studapart-greenhouse,https://job-boards.greenhouse.io/studapart,greenh
 study-com-c,study-com-c-greenhouse,https://job-boards.greenhouse.io/studycontractors,greenhouse,"{""token"": ""studycontractors""}",skip,
 studyflash,studyflash-careers,https://join.com/companies/studyflash,join,,json-ld,"{""render"": true}"
 stuut-technologies,stuut-technologies-careers,https://jobs.ashbyhq.com/stuut-ai,ashby,"{""token"": ""stuut-ai""}",skip,
+stv,stv-careers,https://stvinc.wd5.myworkdayjobs.com/stv,workday,,workday,
 stytch,stytch-ashby,https://jobs.ashbyhq.com/stytch,ashby,"{""token"": ""stytch""}",skip,
 sublime-curated-hospitality,sublime-curated-hospitality-careers,https://sublimecuratedhospitality.factorialhr.pt/,sitemap,"{""sitemap_url"": ""https://sublimecuratedhospitality.factorialhr.pt/sitemap.xml"", ""url_filter"": ""/job_posting/""}",dom,"{""steps"": [{""tag"": ""h1"", ""field"": ""title""}, {""tag"": ""li"", ""match_regex"": ""^(?:Full-time|Part-time)$"", ""field"": ""employment_type"", ""optional"": true}, {""tag"": ""li"", ""match_regex"": ""^(?:Gr\u00e2ndola|Lisboa), .+, Portugal$"", ""field"": ""locations""}, {""tag"": ""p"", ""field"": ""description"", ""html"": true, ""stop_regex"": ""(?i)(Declara\u00e7\u00e3o de Privacidade|Privacy Statement)""}]}"
 substack,substack-ashby,https://jobs.ashbyhq.com/substack,ashby,"{""token"": ""substack""}",skip,
