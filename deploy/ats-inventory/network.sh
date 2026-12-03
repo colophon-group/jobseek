@@ -146,7 +146,9 @@ gateway="$(docker network inspect --format '{{range .IPAM.Config}}{{.Gateway}}{{
 ENDPOINTS="$(mktemp /run/lock/jobseek-ats-inventory-network.XXXXXX)"
 chmod 0600 "$ENDPOINTS"
 open_shared_crawler_lock
-flock -w 300 8 || {
+# Reconciliation can hold this lock for more than fifteen minutes. Give a
+# queued deploy time to finish before reading the committed release.
+flock -w 1500 8 || {
   echo "ERROR: timed out waiting for crawler state before network verification" >&2
   exit 1
 }
