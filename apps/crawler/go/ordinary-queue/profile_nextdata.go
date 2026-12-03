@@ -20,9 +20,29 @@ func NextdataMonitorOptions(config map[string]string) (apisniffer.NextdataOption
 	return apisniffer.NextdataOptionsFromMetadata(config["board_url"], config["metadata"])
 }
 
+// NextdataTitleFilter binds the existing feed classification rules to a complete
+// static inventory with projected titles before any streamed publication.
+func NextdataTitleFilter(config map[string]string, options apisniffer.NextdataOptions) (*FeedJobFilter, error) {
+	metadata, err := profileMetadataFields(config["metadata"], nil)
+	if err != nil {
+		return nil, err
+	}
+	filter, err := feedJobFilter(metadata["job_filter"])
+	if err != nil {
+		return nil, err
+	}
+	if filter != nil && (filter.Field != "title" || options.Fields["title"] == nil || options.Pagination != nil || config["monitor_needs_browser"] != "0") {
+		return nil, ErrUnsupportedProfile
+	}
+	return filter, nil
+}
+
 func inspectNextdataMonitor(boardID string, config map[string]string, md map[string]json.RawMessage) (GreenhouseMonitorProfile, error) {
 	o, err := NextdataMonitorOptions(config)
 	if err != nil {
+		return GreenhouseMonitorProfile{}, ErrUnsupportedProfile
+	}
+	if _, err := NextdataTitleFilter(config, o); err != nil {
 		return GreenhouseMonitorProfile{}, ErrUnsupportedProfile
 	}
 	if _, err := nextdataMonitorEnrichment(config); err != nil {

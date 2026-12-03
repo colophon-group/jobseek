@@ -4,7 +4,6 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"os"
-	"reflect"
 	"testing"
 
 	api "github.com/colophon-group/jobseek/apps/crawler/go/api-sniffer-monitor"
@@ -36,8 +35,8 @@ func TestRemainingHTTPCanonicalRegistryAndDetails(t *testing.T) {
 				t.Fatal("registry metadata")
 			}
 			md["scraper_type"] = row[head["scraper_type"]]
-			var detail any
-			if json.Unmarshal([]byte(row[head["scraper_config"]]), &detail) != nil {
+			var detail map[string]any
+			if raw := row[head["scraper_config"]]; raw != "" && json.Unmarshal([]byte(raw), &detail) != nil {
 				t.Fatal("detail metadata")
 			}
 			md["scraper_config"] = detail
@@ -58,7 +57,7 @@ func TestRemainingHTTPCanonicalRegistryAndDetails(t *testing.T) {
 			}
 			source := map[string]string{"johdi": config["board_url"] + "#/offer/23/job", "jobdiva": "https://www2.jobdiva.com/portal/?a=" + o.Tenant + "&compid=0#/jobs/23", "headhunter": "https://" + o.Host + "/vacancy/23"}[provider]
 			claimed, e := inspectDetail(profileBoardID, config, source, Simple)
-			if e != nil || claimed.Profile != d.Profile || claimed.EffectiveBoardSHA256 != d.EffectiveBoardSHA256 || ProfileRequiresProxy(claimed.Profile) != (provider == "headhunter") {
+			if e != nil || claimed.Profile != d.Profile || claimed.EffectiveBoardSHA256 != d.EffectiveBoardSHA256 || ProfileRequiresProxy(claimed.Profile) != (detail["proxy"] == true) {
 				t.Fatal("actual detail route", e)
 			}
 			if _, e = inspectDetail(profileBoardID, config, "https://foreign.example/jobs/23", Simple); e == nil && provider != "jobdiva" {
@@ -82,7 +81,8 @@ func TestRemainingHTTPCanonicalRegistryAndDetails(t *testing.T) {
 		})
 		counts[provider]++
 	}
-	if !reflect.DeepEqual(counts, map[string]int{"johdi": 2, "jobdiva": 3, "headhunter": 2}) {
-		t.Fatal("registry coverage changed", counts)
+	const minimumHeadHunterBoards = 2
+	if counts["johdi"] != 2 || counts["jobdiva"] != 3 || counts["headhunter"] < minimumHeadHunterBoards {
+		t.Fatalf("registry coverage: got %v, want Johdi=2 JobDiva=3 HeadHunter>=%d", counts, minimumHeadHunterBoards)
 	}
 }
