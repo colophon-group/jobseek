@@ -922,7 +922,7 @@ test("Native B0 executor requires real PostgreSQL and Linux contracts", () => {
   assert.match(executorJob, /JOBSEEK_B0_EXECUTOR_TEST_REDIS_URL: redis:\/\/127\.0\.0\.1:6384\/15/);
   assert.match(executorJob, /go test -race -tags integration -run '\^TestPrivateRedisAuthorityExpiryAndConservation\$'/);
   assert.match(executorJob, /JOBSEEK_B0_EXECUTOR_TEST_REDIS_URL="\$JOBSEEK_B0_EXECUTOR_TEST_REDIS_URL"/);
-  assert.match(executorJob, /alembic -c src\/migrations\/alembic\.ini upgrade head/);
+  assert.match(executorJob, /go run \. --migrate-local/);
   assert.match(executorJob, /go test -race \.\/\.\.\./);
   assert.match(executorJob, /go test -c -tags integration/);
   assert.match(executorJob, /TestInstalledNativeExecutorStartupBudgetHealthAndRecovery/);

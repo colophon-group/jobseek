@@ -429,26 +429,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
-        with:
-          enable-cache: true
-          prune-cache: true
-          cache-dependency-glob: "apps/crawler/uv.lock"
-
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.13"
-
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: apps/crawler/go/lightpanda-b0-executor/go.mod
           cache-dependency-path: apps/crawler/go/lightpanda-b0-executor/go.sum
 
       - name: Migrate isolated PostgreSQL 17 executor fixture
-        working-directory: apps/crawler
-        run: |
-          uv sync --frozen --group dev
-          uv run --frozen alembic -c src/migrations/alembic.ini upgrade head
+        working-directory: apps/crawler/go/typesense-exporter
+        run: go run . --migrate-local
 
       - name: Test native transactions, conversations, Linux peers and health
         working-directory: apps/crawler/go/lightpanda-b0-executor
@@ -547,7 +535,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends redis-server antiword poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-deu
           uv sync --frozen --group dev
-          uv run --frozen alembic -c src/migrations/alembic.ini upgrade head
+          go -C go/typesense-exporter run . --migrate-local
+      - name: Verify deployed migrations are unchanged
+        if: matrix.lane == 'queue' && github.event_name == 'pull_request'
+        working-directory: apps/crawler/go/typesense-exporter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          base="$RUNNER_TEMP/base-local-migrations"
+          mkdir -p "$base"
+          git archive "$BASE_SHA:apps/crawler/go/typesense-exporter/local-migrations" | tar -x -C "$base"
+          JOBSEEK_BASE_LOCAL_MIGRATIONS="$base" go test -count=1 -v -run '^TestLocalMigrationChainKeepsBaseRevisions$' .
       - name: Verify first ownership, queues and executable processing
         run: |
           set -euo pipefail
@@ -787,7 +787,7 @@ jobs:
           docker exec "$POSTGRES_CONTAINER" psql -U crawler -d crawler \
             -v ON_ERROR_STOP=1 -c 'CREATE DATABASE image_ordinary_worker_test'
           docker run --rm --network host -e LOCAL_DATABASE_URL \
-            jobseek-crawler-slim-ci:pr uv run --no-sync alembic -c src/migrations/alembic.ini upgrade head
+            jobseek-crawler-slim-ci:pr go-typesense-exporter --migrate-local
           container="$(docker create jobseek-crawler-slim-ci:pr)"
           trap 'docker rm -f "$container" >/dev/null' EXIT
           docker cp "$container:/usr/local/bin/go-ordinary-worker" "$JOBSEEK_ORDINARY_IMAGE_BINARY"
@@ -843,7 +843,7 @@ jobs:
           docker run --rm --network host \
             -e LOCAL_DATABASE_URL -e CRAWLER_DB_ROLE=lightpanda-b0-ci-migration \
             jobseek-crawler-slim-ci:pr \
-            uv run --no-sync alembic -c src/migrations/alembic.ini upgrade head
+            go-typesense-exporter --migrate-local
           # Reference tables are imported separately in production. This
           # disposable service DB needs their native startup columns/data too.
           docker exec -i "${{ job.services.postgres.id }}" \
@@ -1800,7 +1800,7 @@ jobs:
       - run: uv sync --group dev
         working-directory: apps/crawler
 
-      - run: uv run alembic -c src/migrations/alembic.ini upgrade head
+      - run: go -C go/typesense-exporter run . --migrate-local
         working-directory: apps/crawler
 
       - run: >-
