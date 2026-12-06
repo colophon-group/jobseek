@@ -545,7 +545,7 @@ jobs:
           set -euo pipefail
           test -n "$BASE_REF"
           git fetch --no-tags --depth=1 origin "refs/heads/$BASE_REF"
-          base_sha="$(git rev-parse --verify FETCH_HEAD^{commit})"
+          base_sha="$(git rev-parse --verify "FETCH_HEAD^{commit}")"
           base="$RUNNER_TEMP/base-local-migrations"
           mkdir -p "$base"
           git -C "$GITHUB_WORKSPACE" archive "$base_sha:apps/crawler/go/typesense-exporter/local-migrations" | tar -x -C "$base"
