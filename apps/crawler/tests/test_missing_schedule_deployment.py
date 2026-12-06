@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 DEPLOY_SH = Path(__file__).resolve().parent.parent / "deploy.sh"
+NATIVE_DEPLOY_HELPERS = Path(__file__).resolve().parent.parent / "scripts/native-deploy-tools.sh"
 BASH = "/opt/homebrew/bin/bash" if Path("/opt/homebrew/bin/bash").exists() else "bash"
 
 
@@ -118,6 +119,8 @@ def test_failed_inspection_traps_restore_host_root_and_preserve_generation(
     script = "\n".join(
         (
             "set -eu" + ("E" if errtrace else ""),
+            f"source {NATIVE_DEPLOY_HELPERS}",
+            'GUARDED_PUBLICATION_LEDGER="$HOST_ROOT/.crawler-guarded-publications"',
             'DEPLOY_DIR="$HOST_ROOT"',
             'ENV_FILE="$HOST_ROOT/.env"',
             'ROLLBACK_ENV_FILE="$HOST_ROOT/.env.rollback"',
@@ -228,6 +231,8 @@ def test_previous_native_maintenance_binds_exact_old_env_and_avoids_compose(
     script = "\n".join(
         (
             "set -eu",
+            f"source {NATIVE_DEPLOY_HELPERS}",
+            f"GUARDED_PUBLICATION_LEDGER={tmp_path / '.crawler-guarded-publications'}",
             "MAINTENANCE_PROVENANCE_LABELS=(--label provenance=qualified)",
             _functions("read_exact_release_value", "previous_native_maintenance"),
             'previous_native_maintenance "$PREVIOUS" "$OPERATION"',
