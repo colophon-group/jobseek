@@ -20,9 +20,14 @@ when the manifest, a file digest, the numbering, or a ledger stamp is wrong.
 
 Statements are separated by a line that is exactly `-- split-statement`. Each
 statement is sent to Postgres as one `Exec`, so function bodies and `DO`
-blocks need no extra quoting. Statements run in one transaction per revision.
-SQL that cannot run in a transaction, such as `CREATE INDEX CONCURRENTLY`, goes
-between a `COMMIT;` statement and a `BEGIN;` statement.
+blocks need no extra quoting. A run opens one transaction and keeps it open
+across revisions. It commits at a `COMMIT;` statement, before the
+chunked repair of `0004` and the concurrent index of `0027`, and at the end of
+the run. SQL that cannot run in a transaction,
+such as `CREATE INDEX CONCURRENTLY`, goes between a `COMMIT;` statement and a
+`BEGIN;` statement; it runs in autocommit, and the next statement opens a new
+transaction. A failure rolls back to the last commit, so the ledger keeps the
+last committed revision.
 
 The last statement of each revision stamps the ledger and must read exactly:
 
@@ -37,9 +42,16 @@ where `NNNN` is the revision and `PPPP` the one before it.
 1. Write `NNNN.sql` with the next number, ending with the ledger stamp.
 2. Append an entry to `manifest.json`: `id`, `file`, `special` as `""`, and
    `sha256` from `shasum -a 256 NNNN.sql`. Set `head` to the new ID.
-3. Run `go test -run TestLocalMigration .` in `typesense-exporter`, and the
-   Postgres-backed tests with `JOBSEEK_ORDINARY_QUEUE_TEST_DATABASE_URL` set.
+3. Run `go test -run TestLocalMigration .` in `typesense-exporter`. For the
+   Postgres-backed tests (`TestRealLocalMigration`), also set
+   `JOBSEEK_ORDINARY_QUEUE_TEST_DATABASE_URL` to an administrator connection on
+   host `localhost` or `127.0.0.1` whose database name ends in
+   `_ordinary_worker_test`. The tests create and drop their own databases
+   beside it.
 
-Never edit or renumber a revision that has been deployed: databases record only
-its ID, so a changed file would not run again. `TestLocalMigrationChainKeepsRecordedIdentities`
-pins the executed SQL of revisions `0001` to `0042`.
+Never edit, remove or renumber a revision that has been on `main`: databases
+record only its ID, so a changed file would not run again. On pull requests,
+CI runs `TestLocalMigrationChainKeepsBaseRevisions` against the base branch's
+copy of this directory and fails if any of its revisions differ.
+`TestLocalMigrationChainKeepsRecordedIdentities` also pins the executed SQL
+of revisions `0001` to `0042`.
