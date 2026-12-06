@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -57,7 +58,7 @@ func loadLocalMigrations() (localMigrationManifest, error) {
 // ends by stamping its own ID into the ledger.
 func loadLocalMigrationsFrom(files fs.FS, dir string) (localMigrationManifest, error) {
 	var manifest localMigrationManifest
-	body, err := fs.ReadFile(files, dir+"/manifest.json")
+	body, err := fs.ReadFile(files, path.Join(dir, "manifest.json"))
 	if err != nil {
 		return manifest, errors.New("local migration manifest invalid")
 	}
@@ -73,7 +74,7 @@ func loadLocalMigrationsFrom(files fs.FS, dir string) (localMigrationManifest, e
 		if revision.ID != fmt.Sprintf("%04d", i+1) || revision.File != revision.ID+".sql" || revision.Special != "" && revision.Special != "phantom-chunks" && revision.Special != "location-name-index" {
 			return manifest, fmt.Errorf("local migration chain invalid at %s", revision.ID)
 		}
-		body, err := fs.ReadFile(files, dir+"/"+revision.File)
+		body, err := fs.ReadFile(files, path.Join(dir, revision.File))
 		if err != nil || sha256Hex(body) != revision.SHA256 {
 			return manifest, fmt.Errorf("local migration %s SQL identity invalid", revision.ID)
 		}
@@ -87,7 +88,7 @@ func loadLocalMigrationsFrom(files fs.FS, dir string) (localMigrationManifest, e
 		}
 		revision.Statements = statements
 		if revision.Special == "phantom-chunks" {
-			body, err := fs.ReadFile(files, dir+"/"+localMigrationRepair)
+			body, err := fs.ReadFile(files, path.Join(dir, localMigrationRepair))
 			if err != nil || sha256Hex(body) != revision.RepairSHA256 {
 				return manifest, errors.New("local repair statement identity invalid")
 			}
