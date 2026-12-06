@@ -98,6 +98,43 @@ func TestLocalMigrationChainKeepsRecordedIdentities(t *testing.T) {
 	}
 }
 
+// TestLocalMigrationChainKeepsBaseRevisions compares the chain with a copy of
+// the base branch's local-migrations directory. CI sets the variable on pull
+// requests, so a deployed revision cannot be edited, removed or renumbered.
+func TestLocalMigrationChainKeepsBaseRevisions(t *testing.T) {
+	dir := os.Getenv("JOBSEEK_BASE_LOCAL_MIGRATIONS")
+	if dir == "" {
+		t.Skip("JOBSEEK_BASE_LOCAL_MIGRATIONS is not set")
+	}
+	body, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct{ Schema string }
+	if err := json.Unmarshal(body, &schema); err != nil {
+		t.Fatal(err)
+	}
+	if schema.Schema != localMigrationSchema {
+		t.Skipf("base manifest schema %q differs; recordedLocalMigrationStatements covers the format change", schema.Schema)
+	}
+	base, err := loadLocalMigrationsFrom(os.DirFS(dir), ".")
+	if err != nil {
+		t.Fatal("base chain", err)
+	}
+	current, err := loadLocalMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(current.Revisions) < len(base.Revisions) {
+		t.Fatalf("chain has %d revisions, base has %d", len(current.Revisions), len(base.Revisions))
+	}
+	for i, revision := range base.Revisions {
+		if !reflect.DeepEqual(revision, current.Revisions[i]) {
+			t.Errorf("revision %s differs from the base branch", revision.ID)
+		}
+	}
+}
+
 func localMigrationTestFS(t *testing.T) fstest.MapFS {
 	t.Helper()
 	entries, err := localMigrationFiles.ReadDir("local-migrations")
