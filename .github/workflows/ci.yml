@@ -537,16 +537,18 @@ jobs:
           uv sync --frozen --group dev
           go -C go/typesense-exporter run . --migrate-local
       - name: Verify deployed migrations are unchanged
-        if: matrix.lane == 'queue' && github.event_name == 'pull_request'
+        if: matrix.lane == 'queue' && needs.changes.outputs.is_pr == 'true'
         working-directory: apps/crawler/go/typesense-exporter
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ needs.changes.outputs.base_ref }}
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          test -n "$BASE_REF"
+          git fetch --no-tags --depth=1 origin "refs/heads/$BASE_REF"
+          base_sha="$(git rev-parse --verify FETCH_HEAD^{commit})"
           base="$RUNNER_TEMP/base-local-migrations"
           mkdir -p "$base"
-          git -C "$GITHUB_WORKSPACE" archive "$BASE_SHA:apps/crawler/go/typesense-exporter/local-migrations" | tar -x -C "$base"
+          git -C "$GITHUB_WORKSPACE" archive "$base_sha:apps/crawler/go/typesense-exporter/local-migrations" | tar -x -C "$base"
           JOBSEEK_BASE_LOCAL_MIGRATIONS="$base" go test -count=1 -v -run '^TestLocalMigrationChainKeepsBaseRevisions$' .
       - name: Verify first ownership, queues and executable processing
         run: |
