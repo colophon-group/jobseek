@@ -261,6 +261,10 @@ func migrateLocalThrough(ctx context.Context, conn *pgx.Conn, target string) (st
 		return err
 	}
 	for _, revision := range manifest.Revisions[start:] {
+		// The special handling below (the 0004 chunk loop and the 0027
+		// DROP/CREATE INDEX CONCURRENTLY) is part of those revisions but is
+		// not covered by the manifest digests. Do not change it: deployed
+		// databases have already run it.
 		if revision.Special != "" {
 			if revision.Special == "phantom-chunks" {
 				if err := commit(); err != nil {
