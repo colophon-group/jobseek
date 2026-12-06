@@ -135,6 +135,7 @@ ROLLBACK_POOL_OVERRIDE_SOURCE="$INCOMING_DIR/rollback-pool-budget.override.yml"
 CLAIMANT_CREDENTIAL_ROOT="$DEPLOY_DIR/.local/share/jobseek-lightpanda-claimant/credentials"
 ACTIVE_RELEASE_ROOT="$DEPLOY_DIR/.crawler-release-generations"
 ACTIVE_RELEASE_POINTER="$DEPLOY_DIR/.crawler-active-release"
+GUARDED_PUBLICATION_LEDGER="$DEPLOY_DIR/.crawler-guarded-publications"
 LEGACY_DEPLOY_SUCCESS_FILE="$DEPLOY_DIR/.crawler-deploy-success.env"
 ACTIVE_RELEASE_DIR=""
 ACTIVE_COMPOSE_SNAPSHOT=""
@@ -226,6 +227,12 @@ case "$EXERCISE_COLD_ROLLBACK" in
   false|true) ;;
   *) echo "ERROR: cold rollback exercise selection is invalid" >&2; exit 1 ;;
 esac
+# Operator ceiling for board disables in this deploy's forward registry sync.
+ALLOW_BOARD_DISABLES="${JOBSEEK_ALLOW_BOARD_DISABLES:-}"
+[[ -z "$ALLOW_BOARD_DISABLES" || "$ALLOW_BOARD_DISABLES" =~ ^[1-9][0-9]{0,5}$ ]] || {
+  echo "ERROR: JOBSEEK_ALLOW_BOARD_DISABLES must be a positive whole number" >&2
+  exit 1
+}
 MAINTENANCE_OPERATION=crawler-deploy
 MAINTENANCE_ISSUE=3409
 MAINTENANCE_BUDGET_SECONDS=1800
@@ -866,6 +873,11 @@ publish_active_deploy_release() {
 
   env -i "$NATIVE_DEPLOY_TOOLS" release-fsync "$generation"
 
+  # The forward sync committed exactly this CSV tree under the board-disable
+  # limit; record it so a later restore may re-apply it without a limit.
+  if [[ "$(crawler_image_registry_guard "$CRAWLER_IMAGE_REF")" == guarded ]]; then
+    record_guarded_publication "$GUARDED_PUBLICATION_LEDGER" "$generation"
+  fi
   activate_release_generation "$generation"
   load_active_release
   verify_active_deploy_snapshot
@@ -1348,6 +1360,12 @@ previous_native_maintenance() {
     sync)
       maintenance_keys+=(TYPESENSE_HOST TYPESENSE_PORT TYPESENSE_PROTOCOL TYPESENSE_OPERATIONS_KEY)
       maintenance_command=(--sync-registry --require-native)
+      # A rollback re-applies the prior generation. Only a generation that a
+      # guarded sync published is restored without the board-disable limit.
+      if [[ "$(crawler_image_registry_guard "$maintenance_image")" == guarded ]] && \
+        guarded_publication_restorable "$GUARDED_PUBLICATION_LEDGER" "$maintenance_release"; then
+        maintenance_command+=(--restore)
+      fi
       maintenance_options+=(-e CRAWLER_DB_ROLE=rollback-sync -e CRAWLER_DB_POOL_MAX=4)
       ;;
     *) echo "ERROR: previous native maintenance operation is invalid" >&2; return 1 ;;
@@ -2337,6 +2355,15 @@ drain_expired_worker_leases deploy-pre-sync-reap
 forward_sync_command=(go-typesense-exporter --sync-registry)
 if [[ "$CRAWLER_RUNTIME_BACKEND" == go ]]; then
   forward_sync_command+=(--require-native)
+fi
+if [[ "$(crawler_image_registry_guard "$CRAWLER_IMAGE_REF")" == guarded ]]; then
+  forward_sync_command+=(--refusal-dispatch "gh workflow run deploy-crawler-browser.yml -R ${OWNER}/jobseek --ref main")
+  if [[ -n "$ALLOW_BOARD_DISABLES" ]]; then
+    forward_sync_command+=(--allow-board-disables "$ALLOW_BOARD_DISABLES")
+  fi
+elif [[ -n "$ALLOW_BOARD_DISABLES" ]]; then
+  echo "ERROR: the deployed crawler image predates the board-disable limit; allow_board_disables is unsupported" >&2
+  exit 1
 fi
 FORWARD_SYNC_STARTED=1
 docker run --rm \

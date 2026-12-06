@@ -1,10 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -23,10 +30,34 @@ func TestRegistryBoardRemovalLimit(t *testing.T) {
 	}
 }
 
-func TestRegistryRejectsNegativeBoardDisableAllowance(t *testing.T) {
+func TestRegistryBoardRemovalFlagCombinations(t *testing.T) {
 	err := runRegistry([]string{"--allow-board-disables", "-1"})
-	if err == nil || !strings.Contains(err.Error(), "--allow-board-disables N") {
+	if err == nil || !strings.Contains(err.Error(), "--allow-board-disables N | --restore") {
 		t.Fatalf("negative allowance accepted: %v", err)
+	}
+	for _, args := range [][]string{
+		{"--restore", "--allow-board-disables", "5"},
+		{"--restore", "--dry-run"},
+		{"--restore", "--source-data-dir", t.TempDir()},
+	} {
+		err := runRegistry(args)
+		if err == nil || !strings.Contains(err.Error(), "--restore applies only the installed /app/data generation") {
+			t.Fatalf("%v accepted: %v", args, err)
+		}
+	}
+}
+
+func TestRegistryBoardRemovalRefusalText(t *testing.T) {
+	refusal := &registryBoardRemovalRefusal{Count: 26, Limit: 25, Enabled: 30, Sample: []string{"https://a.invalid", "https://b.invalid"},
+		Dispatch: "gh workflow run sync-data.yml -R colophon-group/jobseek -f revision=" + strings.Repeat("a", 40)}
+	want := "registry sync refused: it would disable 26 enabled boards, above the limit of 25 (default max(25, 1% of 30 enabled boards)); nothing was changed; boards include: https://a.invalid, https://b.invalid; if the removal is intended, run: gh workflow run sync-data.yml -R colophon-group/jobseek -f revision=" + strings.Repeat("a", 40) + " -f allow_board_disables=26"
+	if got := refusal.Error(); got != want {
+		t.Fatalf("refusal text:\n%s\nwant:\n%s", got, want)
+	}
+	refusal.Allowance, refusal.Limit, refusal.Dispatch = 20, 20, ""
+	want = "registry sync refused: it would disable 26 enabled boards, above the limit of 20 (operator allowance); nothing was changed; boards include: https://a.invalid, https://b.invalid; if the removal is intended, rerun the publication with allow_board_disables=26"
+	if got := refusal.Error(); got != want {
+		t.Fatalf("refusal text:\n%s\nwant:\n%s", got, want)
 	}
 }
 
@@ -88,11 +119,15 @@ func TestRegistryPostgresBoardRemovalAboveLimitChangesNothing(t *testing.T) {
 	added.URL, added.Slug = "https://removal.invalid/added", nil
 	// Keeping 4 of 30 boards disables 26, one above the floor of 25.
 	input := append([]registryBoard{added}, boards[:4]...)
-	effects, err := commitRegistry(ctx, conn, nil, plan, input)
+	effects, err := commitRegistryWithNativeEligibility(ctx, conn, nil, plan, input, false, registryBoardRemovalPolicy{Dispatch: "gh workflow run sync-data.yml -R colophon-group/jobseek -f revision=abc"})
 	if err == nil || len(effects.Schedules) != 0 || len(effects.Orphans) != 0 {
 		t.Fatalf("mass disable authorized: %+v %v", effects, err)
 	}
-	for _, want := range []string{"would disable 26 enabled boards", "limit of 25", "https://removal.invalid/04", "--allow-board-disables 26"} {
+	var refusal *registryBoardRemovalRefusal
+	if !errors.As(err, &refusal) || refusal.Count != 26 || refusal.Limit != 25 || len(refusal.Sample) != registryBoardRemovalSample {
+		t.Fatalf("refusal is not typed for exit status %d: %#v", registryRefusedExitCode, err)
+	}
+	for _, want := range []string{"would disable 26 enabled boards", "limit of 25", "https://removal.invalid/04", "run: gh workflow run sync-data.yml -R colophon-group/jobseek -f revision=abc -f allow_board_disables=26"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("refusal %q lacks %q", err, want)
 		}
@@ -137,17 +172,92 @@ func TestRegistryPostgresBoardRemovalIgnoresRealignedURLs(t *testing.T) {
 
 func TestRegistryPostgresBoardRemovalOverride(t *testing.T) {
 	ctx, conn, boards := registryRemovalFixture(t)
-	_, err := commitRegistryWithNativeEligibility(ctx, conn, nil, nil, boards[:1], false, 28)
-	if err == nil || !strings.Contains(err.Error(), "would disable 29 enabled boards, above the limit of 28 (operator allowance") {
+	_, err := commitRegistryWithNativeEligibility(ctx, conn, nil, nil, boards[:1], false, registryBoardRemovalPolicy{Allowance: 28})
+	if err == nil || !strings.Contains(err.Error(), "would disable 29 enabled boards, above the limit of 28 (operator allowance)") {
 		t.Fatalf("allowance below the removal count accepted: %v", err)
 	}
 	if got := registryEnabledBoards(t, ctx, conn); got != 30 {
 		t.Fatalf("refused override changed boards: %d enabled", got)
 	}
-	if _, err = commitRegistryWithNativeEligibility(ctx, conn, nil, nil, boards[:1], false, 29); err != nil {
+	if _, err = commitRegistryWithNativeEligibility(ctx, conn, nil, nil, boards[:1], false, registryBoardRemovalPolicy{Allowance: 29}); err != nil {
 		t.Fatal(err)
 	}
 	if got := registryEnabledBoards(t, ctx, conn); got != 1 {
 		t.Fatalf("override did not disable removed boards: %d enabled", got)
+	}
+}
+
+func TestRegistryPostgresBoardRemovalRestoreHasNoLimit(t *testing.T) {
+	ctx, conn, boards := registryRemovalFixture(t)
+	effects, err := commitRegistryWithNativeEligibility(ctx, conn, nil, nil, boards[:1], false, registryBoardRemovalPolicy{Restore: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(effects.Orphans) != 29 || registryEnabledBoards(t, ctx, conn) != 1 {
+		t.Fatalf("restore did not apply the published generation: %d orphans", len(effects.Orphans))
+	}
+}
+
+// The disable statement must affect exactly the previewed boards; any other
+// count rolls back the whole transaction.
+func TestRegistryPostgresBoardRemovalBackstopRequiresPreviewedCount(t *testing.T) {
+	ctx, conn, boards := registryRemovalFixture(t)
+	for _, expected := range []int{4, 6} {
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = stageRegistryBoards(ctx, tx, boards[:25], expected, func() time.Time { return time.Now() })
+		_ = tx.Rollback(ctx)
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("disable step affected 5 boards but the guard counted %d", expected)) {
+			t.Fatalf("backstop accepted %d: %v", expected, err)
+		}
+	}
+	if got := registryEnabledBoards(t, ctx, conn); got != 30 {
+		t.Fatalf("backstop failure changed boards: %d enabled", got)
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	expected, err := guardRegistryBoardRemovals(ctx, tx, boards[:25], registryBoardRemovalPolicy{})
+	if err != nil || expected != 5 {
+		t.Fatalf("guard counted %d: %v", expected, err)
+	}
+	if _, err = stageRegistryBoards(ctx, tx, boards[:25], expected, time.Now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRegistryPostgresDryRunReportsBoardDisables(t *testing.T) {
+	ctx, conn, boards := registryRemovalFixture(t)
+	var schema string
+	if err := conn.QueryRow(ctx, "SHOW search_path").Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	dsn, err := url.Parse(os.Getenv("GO_TYPESENSE_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := dsn.Query()
+	query.Set("search_path", schema)
+	dsn.RawQuery = query.Encode()
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+	defer slog.SetDefault(previous)
+	if err = registryDryRun(ctx, dsn.String(), map[string]registryTable{}, boards[:2], nil, registryBoardRemovalPolicy{}); err != nil {
+		t.Fatal(err)
+	}
+	var event map[string]any
+	if err = json.Unmarshal(output.Bytes(), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event["msg"] != "sync.registry.dry_run" || event["board_disables"] != float64(28) || event["board_disable_limit"] != float64(25) || event["would_refuse"] != true {
+		t.Fatalf("dry run event: %v", event)
+	}
+	if got := registryEnabledBoards(t, ctx, conn); got != 30 {
+		t.Fatalf("dry run changed boards: %d enabled", got)
 	}
 }

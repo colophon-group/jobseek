@@ -105,15 +105,19 @@ def test_parked_repair_uses_selected_cli_without_retry(
 
 @pytest.mark.parametrize("role", ["csv-sync", "recovery-sync", "bootstrap-sync"])
 @pytest.mark.parametrize(("capability", "runtime_capability"), [("v1", ""), ("v1", "v1"), ("", "")])
-@pytest.mark.parametrize("status", [0, 29])
+@pytest.mark.parametrize("guard", ["v1", ""])
+@pytest.mark.parametrize("status", [0, 29, 65])
 @pytest.mark.parametrize("allowance", ["", "120"])
-def test_csv_recovery_uses_retained_image_capability_and_never_retries(
+@pytest.mark.parametrize("restorable", [True, False])
+def test_csv_sync_roles_select_guard_restore_and_ledger(
     tmp_path: Path,
     role: str,
     capability: str,
     runtime_capability: str,
+    guard: str,
     status: int,
     allowance: str,
+    restorable: bool,
 ) -> None:
     log = tmp_path / "calls"
     sync = function("scripts/crawler-csv-sync-host.sh", "sync_release_data", "write_journal")
@@ -126,11 +130,23 @@ verify_release_generation() {
   ACTIVE_IMAGE_REF="$TEST_IMAGE"; ACTIVE_RELEASE_FORMAT=3; ACTIVE_DATA_DIR="$TEST_ROOT/data"
 }
 build_runtime_env() { RUNTIME_ENV="$TEST_ROOT/runtime.env"; : >"$RUNTIME_ENV"; }
+guarded_publication_restorable() {
+  [[ "$1" == "$GUARDED_PUBLICATION_LEDGER" && "$2" == "$TEST_ROOT/release" ]] &&
+    [[ "$TEST_RESTORABLE" == 1 ]]
+}
+record_guarded_publication() { printf "record %s %s\n" "$1" "$2" >>"$TEST_LOG"; }
 ALLOW_BOARD_DISABLES="$TEST_ALLOWANCE"
+GUARDED_PUBLICATION_LEDGER="$TEST_ROOT/ledger"
+OWNER=colophon-group
+REVISION=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+REGISTRY_SYNC_REFUSED=0
+trap 'printf "refused %s\n" "$REGISTRY_SYNC_REFUSED" >>"$TEST_LOG"' EXIT
 docker() {
   if [[ "$1 $2" == "image inspect" ]]; then
     if [[ "$4" == *default-native-runtime* ]]; then
       printf "%s\n" "$TEST_RUNTIME_CAPABILITY"
+    elif [[ "$4" == *registry-disable-guard* ]]; then
+      printf "%s\n" "$TEST_GUARD"
     else
       printf "%s\n" "$TEST_CAPABILITY"
     fi
@@ -151,30 +167,56 @@ sync_release_data "$TEST_ROOT/release" "$TEST_ROLE"
             "TEST_ROOT": str(tmp_path),
             "TEST_CAPABILITY": capability,
             "TEST_RUNTIME_CAPABILITY": runtime_capability,
+            "TEST_GUARD": guard,
             "TEST_ROLE": role,
             "TEST_STATUS": str(status),
             "TEST_ALLOWANCE": allowance,
+            "TEST_RESTORABLE": "1" if restorable else "0",
         },
         text=True,
         capture_output=True,
         check=False,
     )
+    lines = log.read_text().splitlines()
+    calls = [line for line in lines if line.startswith("run ")]
+    records = [line for line in lines if line.startswith("record ")]
+    forward = role != "recovery-sync"
     if capability != "v1":
         assert result.returncode != 0
         assert "require native maintenance" in result.stderr
-        assert not log.exists()
+        assert not calls
+        return
+    if allowance and role == "csv-sync" and guard != "v1":
+        assert result.returncode == 1
+        assert "predates the board-disable limit" in result.stderr
+        assert not calls and not records
         return
     assert result.returncode == status, result.stderr
-    calls = log.read_text().splitlines()
     assert len(calls) == 1
     command = "go-typesense-exporter --sync-registry"
     if runtime_capability == "v1":
         command += " --require-native"
+    if guard == "v1" and role == "csv-sync":
+        command += (
+            " --refusal-dispatch gh workflow run sync-data.yml -R colophon-group/jobseek"
+            " -f revision=" + "a" * 40
+        )
     if allowance and role == "csv-sync":
         command += " --allow-board-disables " + allowance
+    if guard == "v1" and role == "recovery-sync" and restorable:
+        command += " --restore"
     assert calls[0].endswith(IMAGE + " " + command)
     assert f"-v {tmp_path}/data:/app/data:ro" in calls[0]
     assert f"-e CRAWLER_DB_ROLE={role}" in calls[0]
+    # Only a successful guarded forward sync records its generation.
+    expected_records = (
+        [f"record {tmp_path}/ledger {tmp_path}/release"]
+        if status == 0 and guard == "v1" and forward
+        else []
+    )
+    assert records == expected_records
+    refused = status == 65 and guard == "v1" and forward
+    assert lines[-1] == f"refused {int(refused)}"
 
 
 @pytest.mark.parametrize("backend", ["native", "legacy"])

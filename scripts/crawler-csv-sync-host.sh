@@ -17,8 +17,8 @@ OWNER=${JOBSEEK_OWNER:-colophon-group}
 RUNTIME_ENV_ROOT=${JOBSEEK_RUNTIME_ENV_ROOT:-/run/lock}
 CSV_NATIVE_TOOL_DIR=${JOBSEEK_CSV_NATIVE_TOOL_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
 CSV_NATIVE_TOOL_REVISION=${JOBSEEK_CSV_TOOL_REVISION:-${JOBSEEK_DEPLOY_REVISION:-}}
-# Operator allowance for a publication that disables more boards than the
-# registry sync's default limit. Recovery and bootstrap syncs never use it.
+GUARDED_PUBLICATION_LEDGER=${JOBSEEK_GUARDED_PUBLICATION_LEDGER:-$DEPLOY_DIR/.crawler-guarded-publications}
+# Operator ceiling for board disables in this CSV publication (csv-sync only).
 ALLOW_BOARD_DISABLES=${SYNC_ALLOW_BOARD_DISABLES:-}
 [[ -f "$CSV_NATIVE_TOOL_DIR/native-deploy-tools.sh" && ! -L "$CSV_NATIVE_TOOL_DIR/native-deploy-tools.sh" ]] || {
   echo "ERROR: native CSV deployment helper is unavailable or unsafe" >&2
@@ -36,6 +36,7 @@ NAME=""
 PUBLICATION_ARMED=0
 PREPARED_GENERATION=""
 BOOTSTRAP_CANDIDATE_CLEANUP=0
+REGISTRY_SYNC_REFUSED=0
 
 read_exact_value() {
   local file="$1" key="$2"
@@ -366,8 +367,13 @@ build_runtime_env() {
     'CRAWLER_DB_POOL_IDLE_SECONDS=60' >>"$RUNTIME_ENV"
 }
 
+# Forward roles (csv-sync, bootstrap-sync) publish new data under the registry
+# board-disable limit and record the generation in the guarded-publication
+# ledger. The restore role (recovery-sync) re-applies a generation; it runs
+# without a limit only when the ledger proves a guarded sync published it.
 sync_release_data() {
   local release="$1" role="${2:-csv-sync}" image data_args=() maintenance_backend
+  local guard status=0
   verify_release_generation "$release"
   image="$ACTIVE_IMAGE_REF"
   if [[ "$ACTIVE_RELEASE_FORMAT" == 3 ]]; then
@@ -389,17 +395,44 @@ sync_release_data() {
     }
     command_args+=(--require-native)
   fi
-  if [[ "$role" == csv-sync && -n "$ALLOW_BOARD_DISABLES" ]]; then
-    command_args+=(--allow-board-disables "$ALLOW_BOARD_DISABLES")
-  fi
+  guard="$(crawler_image_registry_guard "$image")" || return 1
+  case "$role" in
+    csv-sync|bootstrap-sync)
+      if [[ "$guard" == guarded && "$role" == csv-sync ]]; then
+        command_args+=(--refusal-dispatch "gh workflow run sync-data.yml -R ${OWNER}/jobseek -f revision=${REVISION}")
+      fi
+      if [[ "$role" == csv-sync && -n "$ALLOW_BOARD_DISABLES" ]]; then
+        [[ "$guard" == guarded ]] || {
+          echo "ERROR: the committed crawler image predates the board-disable limit; allow_board_disables is unsupported" >&2
+          return 1
+        }
+        command_args+=(--allow-board-disables "$ALLOW_BOARD_DISABLES")
+      fi
+      ;;
+    recovery-sync)
+      if [[ "$guard" == guarded ]] && \
+        guarded_publication_restorable "$GUARDED_PUBLICATION_LEDGER" "$release"; then
+        command_args+=(--restore)
+      fi
+      ;;
+    *) echo "ERROR: unknown CSV sync role" >&2; return 1 ;;
+  esac
   build_runtime_env "$release" "$maintenance_backend"
   NAME="crawler-csv-data-sync-${BASHPID}"
   docker run --rm --name "$NAME" --env-file "$RUNTIME_ENV" --network host \
     "${data_args[@]}" -e "CRAWLER_DB_ROLE=$role" "$image" \
-    "${command_args[@]}"
+    "${command_args[@]}" || status=$?
   rm -f "$RUNTIME_ENV"
   RUNTIME_ENV=""
   NAME=""
+  if (( status == REGISTRY_SYNC_REFUSED_STATUS )) && [[ "$guard" == guarded && "$role" != recovery-sync ]]; then
+    # The refused sync wrote nothing, so no publication needs recovery.
+    REGISTRY_SYNC_REFUSED=1
+  fi
+  (( status == 0 )) || return "$status"
+  if [[ "$guard" == guarded && "$role" != recovery-sync ]]; then
+    record_guarded_publication "$GUARDED_PUBLICATION_LEDGER" "$release"
+  fi
 }
 
 write_journal() {
@@ -445,7 +478,10 @@ recover_publication() (
   elif [[ "$action" == promote-target ]]; then
     [[ "$selected" == "$previous" ]] || return 1
     echo "Recovering legacy CSV bootstrap from exact staged data" >&2
-    sync_release_data "$target" recovery-sync
+    # A refused bootstrap wrote nothing; the previous release stays selected.
+    trap 'status=$?; if (( REGISTRY_SYNC_REFUSED )); then clear_journal || status=1; fi; exit "$status"' EXIT
+    sync_release_data "$target" bootstrap-sync
+    trap - EXIT
     write_journal 1 "$previous" "$target" "$action"
     activate_release_generation "$target"
   else
@@ -749,7 +785,9 @@ cleanup() {
   set +e
   [[ -z "$NAME" ]] || docker rm -f "$NAME" >/dev/null 2>&1
   [[ -z "$RUNTIME_ENV" ]] || rm -f "$RUNTIME_ENV"
-  if (( PUBLICATION_ARMED )); then
+  if (( PUBLICATION_ARMED && REGISTRY_SYNC_REFUSED )); then
+    clear_journal || status=1
+  elif (( PUBLICATION_ARMED )); then
     recover_publication || {
       echo "ERROR: interrupted CSV publication requires recovery before later mutation" >&2
       status=1

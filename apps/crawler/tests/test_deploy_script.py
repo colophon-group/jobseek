@@ -2048,8 +2048,10 @@ def test_data_publication_journals_sync_before_atomic_promotion() -> None:
             "\nprepare_candidate_generation() {"
         )
     ]
+    # Restoring the prior generation is a restore; promoting a staged
+    # bootstrap target publishes new data under the board-disable limit.
     assert 'sync_release_data "$previous" recovery-sync' in recovery
-    assert 'sync_release_data "$target" recovery-sync' in recovery
+    assert 'sync_release_data "$target" bootstrap-sync' in recovery
 
 
 def test_full_deploy_bootstraps_exact_prior_data_before_arming_rollback() -> None:
@@ -4020,3 +4022,277 @@ def test_crawler_image_stays_on_python_313_for_fasttext_wheels() -> None:
     assert "ghcr.io/astral-sh/uv:latest" not in dockerfile
     assert "scripts/*" in dockerignore
     assert "scripts/" not in dockerignore
+
+
+REGISTRY_FAKE_DOCKER = (
+    "#!/usr/bin/env python3\n"
+    "import os, sys\n"
+    "args = sys.argv[1:]\n"
+    "if args[:2] == ['image', 'inspect']:\n"
+    "    print(os.environ.get('FAKE_IMAGE_LABEL', 'v1'))\n"
+    "    sys.exit(0)\n"
+    "if args[:1] == ['rm']:\n"
+    "    sys.exit(0)\n"
+    "if args[:1] == ['run']:\n"
+    "    default = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'docker.log')\n"
+    "    with open(os.environ.get('FAKE_DOCKER_LOG', default), 'a') as log:\n"
+    "        log.write(' '.join(args) + '\\n')\n"
+    "    sys.exit(int(os.environ.get('FAKE_SYNC_STATUS', '0')))\n"
+    "sys.exit(1)\n"
+)
+
+
+def _registry_sync_runs(log: Path) -> list[str]:
+    if not log.exists():
+        return []
+    return [line for line in log.read_text().splitlines() if "--sync-registry" in line]
+
+
+def _write_publication_journal(path: Path, previous: Path, target: Path) -> None:
+    path.write_text(
+        "PUBLICATION_FORMAT_VERSION=1\n"
+        "SYNC_SUCCEEDED=0\n"
+        "RECOVERY_ACTION=restore-previous\n"
+        f"PREVIOUS_RELEASE={previous}\n"
+        f"TARGET_RELEASE={target}\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o600)
+
+
+def test_refused_csv_publication_leaves_no_journal_and_restores_only_ledgered_generations(
+    tmp_path: Path,
+) -> None:
+    release_root = tmp_path / "releases"
+    candidates = tmp_path / "candidates"
+    candidates.mkdir()
+    runtime = "1" * 64
+    revision_a, revision_b = "a" * 40, "b" * 40
+    release_a, _ = _create_v3_release(release_root, "release-a.guard", runtime, revision_a, "a")
+    active = tmp_path / ".crawler-active-release"
+    active.symlink_to(release_a)
+    live_env = tmp_path / ".env"
+    shutil.copyfile(release_a / "environment.env", live_env)
+    live_env.chmod(0o600)
+    env = _csv_host_test_environment(tmp_path, release_root, active, live_env, candidates)
+    _write_executable(tmp_path / "bin" / "docker", REGISTRY_FAKE_DOCKER)
+    log = tmp_path / "docker.log"
+    env["FAKE_DOCKER_LOG"] = str(log)
+    journal = tmp_path / "journal"
+    ledger = tmp_path / ".crawler-guarded-publications"
+    bash = "/opt/homebrew/bin/bash" if Path("/opt/homebrew/bin/bash").exists() else "bash"
+
+    def publish(run_id: int, status: int, allowance: str = "") -> subprocess.CompletedProcess[str]:
+        candidate, data, archive = _create_csv_candidate(
+            candidates, revision_b, run_id, 1, {"boards.csv": b"slug\nb\n"}
+        )
+        return subprocess.run(
+            [bash, str(CSV_SYNC_HOST), revision_b, runtime, data, candidate, archive],
+            check=False,
+            capture_output=True,
+            text=True,
+            env={**env, "FAKE_SYNC_STATUS": str(status), "SYNC_ALLOW_BOARD_DISABLES": allowance},
+        )
+
+    def recover() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [bash, str(CSV_SYNC_HOST), "--recover-only"],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+    # A refused forward sync wrote nothing: the journal is cleared without a
+    # restore, the prior release stays selected and nothing is ledgered.
+    refused = publish(10, 65)
+    assert refused.returncode == 65, refused.stderr
+    assert not journal.exists()
+    assert active.resolve() == release_a.resolve()
+    assert not ledger.exists()
+    runs = _registry_sync_runs(log)
+    assert len(runs) == 1
+    assert (
+        "--refusal-dispatch gh workflow run sync-data.yml -R colophon-group/jobseek "
+        f"-f revision={revision_b}" in runs[0]
+    )
+    assert "--restore" not in runs[0]
+    assert recover().returncode == 0
+    assert len(_registry_sync_runs(log)) == 1
+
+    # The operator allowance reaches the very next publication, which is
+    # recorded in the ledger before its generation becomes active.
+    allowed = publish(11, 0, "40")
+    assert allowed.returncode == 0, allowed.stderr
+    runs = _registry_sync_runs(log)
+    assert len(runs) == 2 and runs[1].endswith("--allow-board-disables 40")
+    published = active.resolve()
+    assert published != release_a.resolve()
+    contract = hashlib.sha256((published / "data-files.sha256").read_bytes()).hexdigest()
+    assert ledger.read_text().splitlines() == [f"{published.name} {contract}"]
+
+    # Restoring the ledgered generation runs without a limit.
+    _write_publication_journal(journal, published, release_a)
+    restored = recover()
+    assert restored.returncode == 0, restored.stderr
+    assert not journal.exists()
+    runs = _registry_sync_runs(log)
+    assert "-e CRAWLER_DB_ROLE=recovery-sync" in runs[-1]
+    assert runs[-1].endswith("--require-native --restore")
+
+    # A ledger line whose contract differs does not authorize an unlimited restore.
+    ledger.write_text(f"{published.name} {'0' * 64}\n", encoding="utf-8")
+    ledger.chmod(0o600)
+    _write_publication_journal(journal, published, release_a)
+    assert recover().returncode == 0
+    assert _registry_sync_runs(log)[-1].endswith("--require-native")
+
+    # A generation that never passed a guarded sync is restored under the limit.
+    active.unlink()
+    active.symlink_to(release_a)
+    _write_publication_journal(journal, release_a, published)
+    assert recover().returncode == 0
+    assert _registry_sync_runs(log)[-1].endswith("--require-native")
+
+    # Data altered after publication fails verification before any sync runs.
+    active.unlink()
+    active.symlink_to(published)
+    ledger.write_text(f"{published.name} {contract}\n", encoding="utf-8")
+    (published / "data" / "boards.csv").write_text("slug\nx\n", encoding="utf-8")
+    before = len(_registry_sync_runs(log))
+    _write_publication_journal(journal, published, release_a)
+    assert recover().returncode != 0
+    assert len(_registry_sync_runs(log)) == before
+
+
+@pytest.mark.parametrize("ledgered", [True, False])
+@pytest.mark.parametrize("label", ["v1", ""])
+def test_rollback_sync_restores_without_limit_only_a_ledgered_generation(
+    tmp_path: Path, ledgered: bool, label: str
+) -> None:
+    release_root = tmp_path / "releases"
+    release, contract = _create_v3_release(
+        release_root, "release-r.rollback", "1" * 64, "a" * 40, "a"
+    )
+    (release / "docker-compose.yml").chmod(0o644)
+    ledger = tmp_path / ".crawler-guarded-publications"
+    if ledgered:
+        ledger.write_text(f"{release.name} {contract}\n", encoding="utf-8")
+        ledger.chmod(0o600)
+    # Reuse the host fixture's coreutils shims (stat -c, sha256sum).
+    host_env = _csv_host_test_environment(
+        tmp_path, release_root, tmp_path / "active", tmp_path / ".env", tmp_path / "candidates"
+    )
+    bin_dir = tmp_path / "bin"
+    _write_executable(bin_dir / "docker", REGISTRY_FAKE_DOCKER)
+    # Maintenance runs docker under env -i; the fake logs beside itself.
+    log = bin_dir / "docker.log"
+    script = DEPLOY_SH.read_text()
+
+    def function(name: str) -> str:
+        start = script.index(f"{name}() {{")
+        return script[start : script.index("\n}\n", start) + 3]
+
+    program = "\n".join(
+        (
+            "set -euo pipefail",
+            f"source {REPO_ROOT / 'apps/crawler/scripts/native-deploy-tools.sh'}",
+            f"GUARDED_PUBLICATION_LEDGER={ledger}",
+            "MAINTENANCE_PROVENANCE_LABELS=()",
+            function("read_exact_release_value"),
+            function("previous_native_maintenance"),
+            f"previous_native_maintenance {release} sync",
+        )
+    )
+    result = subprocess.run(
+        ["bash", "-c", program],
+        env={
+            **os.environ,
+            "PATH": host_env["PATH"],
+            "OWNER": "colophon-group",
+            "FAKE_IMAGE_LABEL": label,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    runs = _registry_sync_runs(log)
+    assert len(runs) == 1
+    restore = ledgered and label == "v1"
+    assert runs[0].endswith("--sync-registry --require-native" + (" --restore" if restore else ""))
+
+
+@pytest.mark.parametrize(
+    ("allowance", "label", "expected"),
+    [
+        ("", "v1", ""),
+        ("40", "v1", " --allow-board-disables 40"),
+        ("40", "", None),
+        ("0", "v1", None),
+        ("4x", "v1", None),
+    ],
+)
+def test_deploy_forward_sync_applies_operator_allowance(
+    tmp_path: Path, allowance: str, label: str, expected: str | None
+) -> None:
+    script = DEPLOY_SH.read_text()
+    validation_start = script.index("# Operator ceiling for board disables")
+    validation = script[validation_start : script.index("\n}\n", validation_start) + 3]
+    command_start = script.index("forward_sync_command=(go-typesense-exporter --sync-registry)")
+    command = script[command_start : script.index("FORWARD_SYNC_STARTED=1", command_start)]
+    program = "\n".join(
+        (
+            "set -euo pipefail",
+            "crawler_image_registry_guard() {",
+            '  [[ "$FAKE_IMAGE_LABEL" == v1 ]] && echo guarded || echo legacy',
+            "}",
+            "CRAWLER_RUNTIME_BACKEND=go",
+            "CRAWLER_IMAGE_REF=ghcr.io/colophon-group/jobseek-crawler@sha256:" + "c" * 64,
+            validation,
+            command,
+            'printf "%s\\n" "${forward_sync_command[*]}"',
+        )
+    )
+    result = subprocess.run(
+        ["bash", "-c", program],
+        env={
+            **os.environ,
+            "OWNER": "colophon-group",
+            "JOBSEEK_ALLOW_BOARD_DISABLES": allowance,
+            "FAKE_IMAGE_LABEL": label,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if expected is None:
+        assert result.returncode == 1
+        assert (
+            "allow_board_disables" in result.stderr
+            or "JOBSEEK_ALLOW_BOARD_DISABLES" in result.stderr
+        )
+        return
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == (
+        "go-typesense-exporter --sync-registry --require-native --refusal-dispatch "
+        "gh workflow run deploy-crawler-browser.yml -R colophon-group/jobseek --ref main" + expected
+    )
+
+
+def test_board_disable_allowance_inputs_reach_both_publication_paths() -> None:
+    validation = '[[ -z "$ALLOW_BOARD_DISABLES" || "$ALLOW_BOARD_DISABLES" =~ ^[1-9][0-9]{0,5}$ ]]'
+    deploy = yaml.safe_load(DEPLOY_WORKFLOW.read_text())
+    deploy_text = DEPLOY_WORKFLOW.read_text()
+    assert "allow_board_disables" in deploy[True]["workflow_dispatch"]["inputs"]
+    assert validation in deploy_text
+    assert "JOBSEEK_ALLOW_BOARD_DISABLES: ${{ inputs.allow_board_disables }}" in deploy_text
+    assert re.search(r"envs: [^\n]*,JOBSEEK_ALLOW_BOARD_DISABLES,", deploy_text)
+    sync = yaml.safe_load(SYNC_DATA_WORKFLOW.read_text())
+    sync_text = SYNC_DATA_WORKFLOW.read_text()
+    assert "allow_board_disables" in sync[True]["workflow_dispatch"]["inputs"]
+    assert "SYNC_ALLOW_BOARD_DISABLES: ${{ inputs.allow_board_disables }}" in sync_text
+    assert validation.replace("$ALLOW", "$SYNC_ALLOW") in sync_text
+    assert re.search(r"envs: [^\n]*,SYNC_ALLOW_BOARD_DISABLES\n", sync_text)
+    dockerfile = DOCKERFILE.read_text()
+    assert dockerfile.count('LABEL org.jobseek.crawler.registry-disable-guard="v1"') == 2

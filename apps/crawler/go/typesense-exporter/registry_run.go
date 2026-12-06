@@ -35,11 +35,10 @@ func loadRegistryTables(directory string) (map[string]registryTable, error) {
 // Database transaction only; callers receive effects after an acknowledged
 // commit. A failed or ambiguous commit never authorizes downstream publication.
 func commitRegistry(ctx context.Context, conn registryTransactionConnection, tables map[string]registryTable, plan registryPlan, boards []registryBoard) (boardSyncInput, error) {
-	return commitRegistryWithNativeEligibility(ctx, conn, tables, plan, boards, false, 0)
+	return commitRegistryWithNativeEligibility(ctx, conn, tables, plan, boards, false, registryBoardRemovalPolicy{})
 }
 
-// allowBoardDisables > 0 replaces the default board-disable limit.
-func commitRegistryWithNativeEligibility(ctx context.Context, conn registryTransactionConnection, tables map[string]registryTable, plan registryPlan, boards []registryBoard, requireNative bool, allowBoardDisables int) (boardSyncInput, error) {
+func commitRegistryWithNativeEligibility(ctx context.Context, conn registryTransactionConnection, tables map[string]registryTable, plan registryPlan, boards []registryBoard, requireNative bool, removals registryBoardRemovalPolicy) (boardSyncInput, error) {
 	var empty boardSyncInput
 	tx, err := conn.Begin(ctx)
 	if err != nil {
@@ -53,14 +52,14 @@ func commitRegistryWithNativeEligibility(ctx context.Context, conn registryTrans
 	if _, err = tx.Exec(ctx, "SET LOCAL lock_timeout = '30s'"); err != nil {
 		return empty, err
 	}
-	removalLimit, err := checkRegistryBoardRemovals(ctx, tx, boards, allowBoardDisables)
+	expectedRemovals, err := guardRegistryBoardRemovals(ctx, tx, boards, removals)
 	if err != nil {
 		return empty, err
 	}
 	if err = executeRegistryPlan(ctx, tx, plan); err != nil {
 		return empty, err
 	}
-	effects, err := stageRegistryBoards(ctx, tx, boards, removalLimit, time.Now)
+	effects, err := stageRegistryBoards(ctx, tx, boards, expectedRemovals, time.Now)
 	if err != nil {
 		return empty, err
 	}
@@ -76,7 +75,7 @@ func commitRegistryWithNativeEligibility(ctx context.Context, conn registryTrans
 	if err = tx.Commit(ctx); err != nil {
 		return empty, err
 	}
-	slog.Info("sync.registry.local_committed", "engine", "go", "boards", len(effects.Schedules), "resolved_misses", count)
+	slog.Info("sync.registry.local_committed", "engine", "go", "boards", len(effects.Schedules), "boards_disabled", expectedRemovals, "restore", removals.Restore, "resolved_misses", count)
 	return effects, nil
 }
 
@@ -87,12 +86,18 @@ func runRegistry(args []string) error {
 	dry := flags.Bool("dry-run", false, "prepare without database or queue writes")
 	requireNative := flags.Bool("require-native", false, "require native monitor and detail support before publication")
 	allowBoardDisables := flags.Int("allow-board-disables", 0, "allow this many enabled boards to be disabled instead of the default limit")
+	restore := flags.Bool("restore", false, "restore the installed, previously published generation without a board-disable limit")
+	dispatch := flags.String("refusal-dispatch", "", "command prefix that reruns this publication, named in a refusal")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || *allowBoardDisables < 0 {
-		return errors.New("usage: --sync-registry [--source-data-dir DIR] [--dry-run] [--require-native] [--allow-board-disables N]")
+		return errors.New("usage: --sync-registry [--source-data-dir DIR] [--dry-run] [--require-native] [--allow-board-disables N | --restore] [--refusal-dispatch COMMAND]")
 	}
 	if *requireNative && *dry {
 		return errors.New("native eligibility requires the canonical registry transaction; --require-native cannot use --dry-run")
 	}
+	if *restore && (*allowBoardDisables > 0 || *dry || *source != "") {
+		return errors.New("--restore applies only the installed /app/data generation; it cannot use --allow-board-disables, --dry-run or --source-data-dir")
+	}
+	removals := registryBoardRemovalPolicy{Restore: *restore, Allowance: *allowBoardDisables, Dispatch: *dispatch}
 	directory, err := registryDataDirectory(*source)
 	if err != nil {
 		return err
@@ -124,31 +129,20 @@ func runRegistry(args []string) error {
 			return errors.New("native registry requires every input board to be valid")
 		}
 	}
-	if *dry {
-		slog.Info("sync.registry.dry_run", "engine", "go", "companies", len(tables["companies"].Rows), "boards", len(boards), "statements", len(plan))
-		return nil
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Minute)
 	defer cancel()
 	dsn := os.Getenv("LOCAL_DATABASE_URL")
+	if *dry {
+		return registryDryRun(ctx, dsn, tables, boards, plan, removals)
+	}
 	if dsn == "" {
 		return errors.New("LOCAL_DATABASE_URL is required")
 	}
-	config, err := pgxpool.ParseConfig(dsn)
+	pool, err := openRegistryPool(ctx, dsn)
 	if err != nil {
-		return errors.New("invalid local registry database configuration")
-	}
-	config.MinConns = 0
-	config.MaxConns = 1
-	config.ConnConfig.ConnectTimeout = 15 * time.Second
-	config.ConnConfig.RuntimeParams["application_name"] = "jobseek:crawler:deploy-sync|registry:local"
-	config.ConnConfig.RuntimeParams["statement_timeout"] = "30000"
-	config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "60000"
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		return errors.New("registry database unavailable")
+		return err
 	}
 	defer pool.Close()
 	conn, err := pool.Acquire(ctx)
@@ -175,7 +169,7 @@ func runRegistry(args []string) error {
 			return err
 		}
 	}
-	effects, err := commitRegistryWithNativeEligibility(ctx, conn, tables, plan, boards, *requireNative, *allowBoardDisables)
+	effects, err := commitRegistryWithNativeEligibility(ctx, conn, tables, plan, boards, *requireNative, removals)
 	if err != nil {
 		return err
 	}
@@ -222,4 +216,51 @@ func runRegistry(args []string) error {
 	}
 	slog.Info("sync.complete", "engine", "go", "companies", len(tables["companies"].Rows), "boards", len(boards))
 	return ctx.Err()
+}
+
+func openRegistryPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	config, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, errors.New("invalid local registry database configuration")
+	}
+	config.MinConns = 0
+	config.MaxConns = 1
+	config.ConnConfig.ConnectTimeout = 15 * time.Second
+	config.ConnConfig.RuntimeParams["application_name"] = "jobseek:crawler:deploy-sync|registry:local"
+	config.ConnConfig.RuntimeParams["statement_timeout"] = "30000"
+	config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "60000"
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return nil, errors.New("registry database unavailable")
+	}
+	return pool, nil
+}
+
+// registryDryRun prepares the sync without writes. With a database it also
+// reports how many boards the sync would disable and the limit that applies.
+func registryDryRun(ctx context.Context, dsn string, tables map[string]registryTable, boards []registryBoard, plan registryPlan, removals registryBoardRemovalPolicy) error {
+	fields := []any{"engine", "go", "companies", len(tables["companies"].Rows), "boards", len(boards), "statements", len(plan)}
+	if dsn != "" {
+		pool, err := openRegistryPool(ctx, dsn)
+		if err != nil {
+			return err
+		}
+		defer pool.Close()
+		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		disables, limit := 0, registryBoardRemovalLimit(0, removals.Allowance)
+		if len(boards) > 0 {
+			enabled, removed, err := previewRegistryBoardRemovals(ctx, tx, boards)
+			if err != nil {
+				return err
+			}
+			disables, limit = len(removed), registryBoardRemovalLimit(enabled, removals.Allowance)
+		}
+		fields = append(fields, "board_disables", disables, "board_disable_limit", limit, "would_refuse", disables > limit)
+	}
+	slog.Info("sync.registry.dry_run", fields...)
+	return nil
 }

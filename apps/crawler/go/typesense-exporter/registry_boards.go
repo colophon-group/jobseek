@@ -65,9 +65,9 @@ func executeRegistryPlan(ctx context.Context, tx pgx.Tx, plan registryPlan) erro
 
 // Return only deferred effects. The caller must commit the encompassing local
 // transaction before publishing them to Redis or Typesense.
-// The disable step fails the transaction if it affects more than removalLimit
-// boards.
-func stageRegistryBoards(ctx context.Context, tx pgx.Tx, boards []registryBoard, removalLimit int, clock func() time.Time) (boardSyncInput, error) {
+// The disable step fails the transaction unless it affects exactly the
+// expectedRemovals boards counted by guardRegistryBoardRemovals.
+func stageRegistryBoards(ctx context.Context, tx pgx.Tx, boards []registryBoard, expectedRemovals int, clock func() time.Time) (boardSyncInput, error) {
 	effects := boardSyncInput{Schedules: []boardSyncSchedule{}, Orphans: [][]string{}}
 	if len(boards) == 0 {
 		return effects, nil
@@ -197,8 +197,8 @@ func stageRegistryBoards(ctx context.Context, tx pgx.Tx, boards []registryBoard,
 	if err != nil {
 		return effects, fmt.Errorf("registry statement _DISABLE_REMOVED_BOARDS_LOCAL: %w", err)
 	}
-	if disabled.RowsAffected() > int64(removalLimit) {
-		return effects, fmt.Errorf("registry sync refused: disable step affected %d boards, above the limit of %d; the transaction was rolled back", disabled.RowsAffected(), removalLimit)
+	if disabled.RowsAffected() != int64(expectedRemovals) {
+		return effects, fmt.Errorf("registry sync aborted: disable step affected %d boards but the guard counted %d; the transaction was rolled back", disabled.RowsAffected(), expectedRemovals)
 	}
 	sql, err = registrySQL("_FETCH_DISABLED_BOARDS_FOR_REDIS_CLEANUP")
 	if err != nil {

@@ -10,6 +10,10 @@ on:
         description: Start the candidate, verify readiness, then restore the complete prior release
         type: boolean
         default: false
+      allow_board_disables:
+        description: "Allow the forward registry sync to disable up to this many enabled boards (default limit: max(25, 1% of enabled boards))"
+        required: false
+        type: string
   push:
     branches: [main]
     paths:
@@ -54,6 +58,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Validate board-disable allowance
+        env:
+          ALLOW_BOARD_DISABLES: ${{ inputs.allow_board_disables }}
+        run: |
+          [[ -z "$ALLOW_BOARD_DISABLES" || "$ALLOW_BOARD_DISABLES" =~ ^[1-9][0-9]{0,5}$ ]] || {
+            echo "ERROR: allow_board_disables must be a positive whole number" >&2
+            exit 1
+          }
 
       - name: Attest deployment and rollback revisions
         id: revisions
@@ -416,7 +429,7 @@ jobs:
           # 3.7M documents on the fixed 2-vCPU node. The action defaults to a
           # much shorter command timeout than the deploy job itself.
           command_timeout: 3h
-          envs: OWNER,GHCR_PULL_USERNAME,GHCR_PULL_TOKEN,JOBSEEK_CRAWLER_RUNTIME_BACKEND,JOBSEEK_EXERCISE_COLD_ROLLBACK,CRAWLER_IMAGE_TAG,CRAWLER_IMAGE_REF,BROWSER_IMAGE_REF,JOBSEEK_DEPLOY_REVISION,JOBSEEK_CLAIMANT_CREDENTIAL_RUN_ID,JOBSEEK_CLAIMANT_CREDENTIAL_ARCHIVE_SHA256,JOBSEEK_RUNTIME_CONTRACT_SHA256,JOBSEEK_DATA_CONTRACT_SHA256,JOBSEEK_PREVIOUS_DATA_REVISION,JOBSEEK_PREVIOUS_RUNTIME_CONTRACT_SHA256,JOBSEEK_PREVIOUS_DATA_CONTRACT_SHA256,JOBSEEK_PREVIOUS_DATA_CANDIDATE_ID,JOBSEEK_PREVIOUS_DATA_ARCHIVE_SHA256,JOBSEEK_RECONCILIATION_WRAPPER_SHA256,LOCAL_DATABASE_URL,R2_ACCESS_KEY_ID,R2_SECRET_ACCESS_KEY,R2_ENDPOINT_URL,R2_DOMAIN_URL,R2_BUCKET,GRAFANA_PROM_URL,GRAFANA_PROM_USERNAME,GRAFANA_PROM_PASSWORD,GRAFANA_LOKI_URL,GRAFANA_LOKI_USERNAME,GRAFANA_LOKI_PASSWORD,TYPESENSE_HOST,TYPESENSE_PORT,TYPESENSE_PROTOCOL,TYPESENSE_OPERATIONS_KEY,PROXY_PROVIDER,WEBSHARE_PROXY_URLS,WEBSHARE_PROXY_URL
+          envs: OWNER,GHCR_PULL_USERNAME,GHCR_PULL_TOKEN,JOBSEEK_CRAWLER_RUNTIME_BACKEND,JOBSEEK_EXERCISE_COLD_ROLLBACK,JOBSEEK_ALLOW_BOARD_DISABLES,CRAWLER_IMAGE_TAG,CRAWLER_IMAGE_REF,BROWSER_IMAGE_REF,JOBSEEK_DEPLOY_REVISION,JOBSEEK_CLAIMANT_CREDENTIAL_RUN_ID,JOBSEEK_CLAIMANT_CREDENTIAL_ARCHIVE_SHA256,JOBSEEK_RUNTIME_CONTRACT_SHA256,JOBSEEK_DATA_CONTRACT_SHA256,JOBSEEK_PREVIOUS_DATA_REVISION,JOBSEEK_PREVIOUS_RUNTIME_CONTRACT_SHA256,JOBSEEK_PREVIOUS_DATA_CONTRACT_SHA256,JOBSEEK_PREVIOUS_DATA_CANDIDATE_ID,JOBSEEK_PREVIOUS_DATA_ARCHIVE_SHA256,JOBSEEK_RECONCILIATION_WRAPPER_SHA256,LOCAL_DATABASE_URL,R2_ACCESS_KEY_ID,R2_SECRET_ACCESS_KEY,R2_ENDPOINT_URL,R2_DOMAIN_URL,R2_BUCKET,GRAFANA_PROM_URL,GRAFANA_PROM_USERNAME,GRAFANA_PROM_PASSWORD,GRAFANA_LOKI_URL,GRAFANA_LOKI_USERNAME,GRAFANA_LOKI_PASSWORD,TYPESENSE_HOST,TYPESENSE_PORT,TYPESENSE_PROTOCOL,TYPESENSE_OPERATIONS_KEY,PROXY_PROVIDER,WEBSHARE_PROXY_URLS,WEBSHARE_PROXY_URL
           script: bash /home/deploy/incoming/deploy.sh
         env:
           OWNER: ${{ github.repository_owner }}
@@ -427,6 +440,7 @@ jobs:
           GHCR_PULL_TOKEN: ${{ github.token }}
           JOBSEEK_CRAWLER_RUNTIME_BACKEND: go
           JOBSEEK_EXERCISE_COLD_ROLLBACK: ${{ inputs.exercise_cold_rollback && 'true' || 'false' }}
+          JOBSEEK_ALLOW_BOARD_DISABLES: ${{ inputs.allow_board_disables }}
           CRAWLER_IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
           CRAWLER_IMAGE_REF: ghcr.io/${{ github.repository_owner }}/jobseek-crawler@${{ needs.build.outputs.slim_digest }}
           BROWSER_IMAGE_REF: ghcr.io/${{ github.repository_owner }}/jobseek-crawler-browser@${{ needs.build.outputs.browser_digest }}

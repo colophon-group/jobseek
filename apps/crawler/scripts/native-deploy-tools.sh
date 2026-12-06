@@ -77,3 +77,68 @@ crawler_image_runtime_backend() {
     *) echo "ERROR: runtime image capability is unsupported" >&2; return 1 ;;
   esac
 }
+
+# Images whose registry sync limits board disables accept --restore,
+# --allow-board-disables and --refusal-dispatch. Older images accept none.
+crawler_image_registry_guard() {
+  local image="$1" capability
+  [[ "$image" =~ ^ghcr\.io/[^/]+/jobseek-crawler@sha256:[0-9a-f]{64}$ ]] || {
+    echo "ERROR: registry sync image must be immutable" >&2; return 1;
+  }
+  capability="$(docker image inspect --format '{{index .Config.Labels "org.jobseek.crawler.registry-disable-guard"}}' "$image")" || {
+    echo "ERROR: registry sync image capability is unavailable" >&2; return 1;
+  }
+  case "$capability" in
+    v1) printf '%s\n' guarded ;;
+    ''|'<no value>') printf '%s\n' legacy ;;
+    *) echo "ERROR: registry sync image capability is unsupported" >&2; return 1 ;;
+  esac
+}
+
+# Exit status of a registry sync that refused before any write.
+REGISTRY_SYNC_REFUSED_STATUS=65
+
+# The guarded-publication ledger lists "<generation name> <data contract>" for
+# every release generation whose exact CSV tree a guarded forward sync
+# committed. Only a listed generation may be restored without a limit.
+guarded_generation_contract() {
+  local generation="$1" manifest="$1/release.manifest" files="$1/data-files.sha256"
+  local -a contracts=() digests=()
+  [[ -d "$generation" && ! -L "$generation" && -f "$manifest" && ! -L "$manifest" && \
+    -f "$files" && ! -L "$files" && "${generation##*/}" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+  mapfile -t contracts < <(sed -n 's/^DATA_CONTRACT_SHA256=//p' "$manifest")
+  mapfile -t digests < <(sed -n 's/^DATA_FILES_SHA256=//p' "$manifest")
+  (( ${#contracts[@]} == 1 && ${#digests[@]} == 1 )) || return 1
+  [[ "${contracts[0]}" =~ ^[0-9a-f]{64}$ && "${contracts[0]}" == "${digests[0]}" && \
+    "${contracts[0]}" == "$(sha256sum "$files" | awk '{print $1}')" ]] || return 1
+  printf '%s\n' "${contracts[0]}"
+}
+
+record_guarded_publication() {
+  local ledger="$1" generation="$2" contract temporary
+  contract="$(guarded_generation_contract "$generation")" || {
+    echo "ERROR: guarded publication evidence is unavailable or inconsistent" >&2; return 1;
+  }
+  [[ ! -L "$ledger" && ( ! -e "$ledger" || -f "$ledger" ) ]] || return 1
+  temporary="$(mktemp "${ledger}.XXXXXX")" || return 1
+  chmod 0600 "$temporary" || { rm -f -- "$temporary"; return 1; }
+  # Keep the newest entries; retention never keeps this many generations.
+  { if [[ -f "$ledger" ]]; then tail -n 255 "$ledger"; fi
+    printf '%s %s\n' "${generation##*/}" "$contract"; } >"$temporary" || {
+    rm -f -- "$temporary"; return 1;
+  }
+  env -i "$NATIVE_DEPLOY_TOOLS" journal-publish "$temporary" "$ledger" "${ledger%/*}" || {
+    rm -f -- "$temporary"; return 1;
+  }
+}
+
+# Succeeds only for an exact, digest-verified generation that the ledger
+# records as published through the guarded path.
+guarded_publication_restorable() {
+  local ledger="$1" generation="$2" contract
+  [[ -f "$ledger" && ! -L "$ledger" ]] || return 1
+  contract="$(guarded_generation_contract "$generation")" || return 1
+  env -i "$NATIVE_DEPLOY_TOOLS" csv-verify "$generation/data" "$generation/data-files.sha256" \
+    >/dev/null 2>&1 || return 1
+  grep -Fxq -- "${generation##*/} $contract" "$ledger"
+}

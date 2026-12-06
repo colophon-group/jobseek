@@ -129,6 +129,10 @@ func main() {
 			if errors.Is(err, context.Canceled) {
 				os.Exit(130)
 			}
+			var refusal *registryBoardRemovalRefusal
+			if errors.As(err, &refusal) {
+				os.Exit(registryRefusedExitCode)
+			}
 			os.Exit(1)
 		}
 		return

@@ -257,16 +257,51 @@ or a claim of whole-lane resource improvement.
 `go-typesense-exporter --sync-registry` disables every enabled board whose URL
 is absent from `boards.csv` (boards whose slug is realigned to a new CSV URL
 stay enabled). Before any registry write, inside the registry transaction, it
-counts those boards. If the count exceeds max(25, 1% of enabled boards), the
-sync exits non-zero, names the count, the limit and up to ten affected board
-URLs, and commits nothing: no taxonomy, company or board change and no Redis
-publication. The disable statement is checked again against the same limit
-and rolls back the transaction if it affects more rows.
+counts those boards. A forward publication (the `sync-data` CSV publication
+and the deploy forward sync) is refused when the count exceeds max(25, 1% of
+enabled boards): the sync exits with status 65, names the count, the limit, up
+to ten affected board URLs and the dispatch that reruns it, and commits
+nothing (no taxonomy, company or board change, no Redis publication). The
+disable statement must then affect exactly the counted boards, or the
+transaction rolls back. `--dry-run` with `LOCAL_DATABASE_URL` reports
+`board_disables`, `board_disable_limit` and `would_refuse` without writing.
 
-`--allow-board-disables N` replaces the default limit with N for an
-intentional removal. The `sync-data` workflow passes its `allow_board_disables`
-dispatch input to the CSV publication only; recovery, bootstrap and deploy
-syncs always use the default limit.
+Flags: `--allow-board-disables N` replaces the default limit with N.
+`--restore` removes the limit; it accepts only the installed read-only
+`/app/data` mount. `--refusal-dispatch COMMAND` names the rerun command in the
+refusal text.
+
+### When a sync is refused
+
+The refusal names the exact rerun. For a CSV-only push (the `sync-data`
+publication):
+
+```bash
+gh workflow run sync-data.yml -R colophon-group/jobseek -f revision=<sha> -f allow_board_disables=<count>
+```
+
+For a push that also changes the crawler runtime, `sync-data` waits for the
+deploy, and the deploy's forward sync applies the CSVs:
+
+```bash
+gh workflow run deploy-crawler-browser.yml -R colophon-group/jobseek --ref main -f allow_board_disables=<count>
+```
+
+- The allowance is a ceiling for the whole run: the sync proceeds when it
+  disables at most that many boards, and is refused above it.
+- A refusal leaves no publication journal. The next run starts normally.
+- Restores are exempt. A deploy rollback and the recovery of an interrupted
+  publication re-apply a generation that a guarded sync already published.
+  Each guarded sync records `<generation> <data contract>` in
+  `/home/deploy/.crawler-guarded-publications`. A restore runs with `--restore`
+  only when that line matches the generation and its data tree verifies
+  against its digest manifest. Any other generation is restored under the
+  default limit. A restore logs `boards_disabled` in
+  `sync.registry.local_committed`.
+- The image that runs the sync must contain this binary. Images advertise it
+  with the `org.jobseek.crawler.registry-disable-guard=v1` label. An allowance
+  for an older image fails before the sync starts. A rollback to an older
+  image runs that image's sync, which has no limit.
 
 ### Committed board queue publication
 

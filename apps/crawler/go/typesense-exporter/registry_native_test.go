@@ -17,7 +17,7 @@ func TestRegistryNativeRejectsBeforeCommitAndPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	board := registryBoard{Company: "native-fixture", URL: "https://job-boards.greenhouse.io/native-fixture", Monitor: "greenhouse", Metadata: `{"token":"native-fixture","scraper_type":"skip"}`, Domain: "greenhouse"}
-	effects, err := commitRegistryWithNativeEligibility(ctx, conn, map[string]registryTable{}, plan, []registryBoard{board}, true, 0)
+	effects, err := commitRegistryWithNativeEligibility(ctx, conn, map[string]registryTable{}, plan, []registryBoard{board}, true, registryBoardRemovalPolicy{})
 	if err != nil || len(effects.Schedules) != 1 {
 		t.Fatal("supported native registry transaction failed", err)
 	}
@@ -28,7 +28,7 @@ func TestRegistryNativeRejectsBeforeCommitAndPublication(t *testing.T) {
 	bad := board
 	bad.URL = "https://unsupported-native-fixture.invalid/jobs"
 	bad.Monitor = "unsupported-native-fixture"
-	effects, err = commitRegistryWithNativeEligibility(ctx, conn, map[string]registryTable{}, nil, []registryBoard{bad}, true, 0)
+	effects, err = commitRegistryWithNativeEligibility(ctx, conn, map[string]registryTable{}, nil, []registryBoard{bad}, true, registryBoardRemovalPolicy{})
 	if err == nil || len(effects.Schedules) != 0 || len(effects.Orphans) != 0 {
 		t.Fatal("unsupported config authorized downstream publication")
 	}

@@ -268,6 +268,7 @@ COPY go/job-enrichment/licenses/ /usr/local/share/jobseek/go-enrichment-licenses
 LABEL org.jobseek.crawler.native-maintenance="v1"
 LABEL org.jobseek.crawler.native-ats-inventory="v1"
 LABEL org.jobseek.crawler.native-ats-host-tools="v1"
+LABEL org.jobseek.crawler.registry-disable-guard="v1"
 LABEL org.jobseek.crawler.default-native-runtime="v1"
 CMD ["go-ordinary-worker"]
 
@@ -317,6 +318,7 @@ COPY --from=go-typesense-exporter-build /out/go-typesense-exporter /usr/local/bi
 LABEL org.jobseek.crawler.native-maintenance="v1"
 LABEL org.jobseek.crawler.native-ats-inventory="v1"
 LABEL org.jobseek.crawler.native-ats-host-tools="v1"
+LABEL org.jobseek.crawler.registry-disable-guard="v1"
 COPY --from=go-ats-inventory-build /out/go-ats-inventory /usr/local/bin/go-ats-inventory
 COPY --from=go-sitemap-build /out/sitemap-monitor-live /usr/local/bin/sitemap-monitor-live
 COPY scripts/native-exporter-entrypoint.sh /usr/local/bin/exporter-entrypoint
