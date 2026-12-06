@@ -238,9 +238,11 @@ the sync will apply:
 - `sync-data` (`scripts/crawler-csv-sync-host.sh`) runs it with the active
   crawler image and the candidate CSVs mounted read-only, under the mutation
   lock, before it writes the publication journal.
-- The crawler deploy (`apps/crawler/deploy.sh`) pulls the new image and runs it
-  with the image's own `/app/data`, before it arms rollback, recovers or
-  bootstraps CSV data, opens the maintenance window, stops writers or migrates.
+- The crawler deploy (`apps/crawler/deploy.sh`) pulls the new image, extracts
+  and verifies its CSV tree as the forward data snapshot, and runs the image
+  with that snapshot mounted read-only at `/app/data`, before it arms rollback,
+  recovers or bootstraps CSV data, opens the maintenance window, stops writers
+  or migrates. A refused or failed check removes the snapshot on exit.
 
 The check opens a read-only session (`default_transaction_read_only=on`) and
 counts, in one read-only repeatable-read transaction, the enabled boards the

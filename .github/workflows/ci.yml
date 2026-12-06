@@ -235,6 +235,8 @@ jobs:
               - '{apps/web/**,apps/crawler/src/**,apps/crawler/go/typesense-exporter/**,apps/crawler/data/companies.csv,.github/**,scripts/company-reference*.mjs,scripts/jobseek-data-backup.py,deploy/backups/**,apps/crawler/tests/test_web_postgresql*.py,apps/crawler/tests/test_company_reference_rehearsal.py,apps/crawler/tests/test_data_backup.py,packages/mcp-server/**,package.json,pnpm-lock.yaml,pnpm-workspace.yaml,patches/**}'
             boards_csv:
               - 'apps/crawler/data/boards.csv'
+            crawler_host_scripts:
+              - 'scripts/crawler-csv-sync-host.sh'
 
       - name: Combine crawler runtime-boundary classification
         id: filter-combined
@@ -243,6 +245,7 @@ jobs:
           CODE: ${{ steps.filter.outputs.code }}
           CRAWLER_CODE: ${{ steps.filter.outputs.crawler_code }}
           CRAWLER_RUNTIME_BOUNDARY: ${{ steps.filter.outputs.crawler_runtime_boundary }}
+          CRAWLER_HOST_SCRIPTS: ${{ steps.filter.outputs.crawler_host_scripts }}
         run: |
           set -euo pipefail
           if [[ "$CODE" == true || "$CRAWLER_RUNTIME_BOUNDARY" == true ]]; then
@@ -250,7 +253,8 @@ jobs:
           else
             echo 'code=false' >>"$GITHUB_OUTPUT"
           fi
-          if [[ "$CRAWLER_CODE" == true || "$CRAWLER_RUNTIME_BOUNDARY" == true ]]; then
+          if [[ "$CRAWLER_CODE" == true || "$CRAWLER_RUNTIME_BOUNDARY" == true || \
+            "$CRAWLER_HOST_SCRIPTS" == true ]]; then
             echo 'crawler_code=true' >>"$GITHUB_OUTPUT"
           else
             echo 'crawler_code=false' >>"$GITHUB_OUTPUT"
@@ -1218,6 +1222,13 @@ jobs:
           grep -Fq \
             'installed crawler sync requires /app/data to be a separate read-only mount' \
             <<<"$missing_output"
+
+      - name: Prove board-disable check callers against the installed image
+        env:
+          JOBSEEK_TEST_CRAWLER_IMAGE: jobseek-crawler-slim-ci:pr
+          JOBSEEK_TEST_DATABASE_URL: postgresql://crawler:crawler@127.0.0.1:5432/board_disable_check_test
+          JOBSEEK_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: python3 apps/crawler/scripts/verify-board-disable-check-image.py
 
       - name: Smoke-test read-only crawler entry point
         run: |
