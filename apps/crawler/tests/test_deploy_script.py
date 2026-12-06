@@ -782,13 +782,25 @@ def _install_csv_host_docker(binary_dir: Path) -> None:
         "    log = os.environ.get('TEST_CSV_SYNC_LOG')\n"
         "    env_log = os.environ.get('TEST_CSV_SYNC_ENV_LOG')\n"
         "    args_log = os.environ.get('TEST_CSV_SYNC_ARGS_LOG')\n"
+        "    runs_log = os.environ.get('TEST_CSV_SYNC_RUNS_LOG')\n"
+        "    volume = next((item for item in args if item.endswith(':/app/data:ro')), '')\n"
+        "    data = volume.split(':', 1)[0]\n"
+        "    role = next(item for item in args if item.startswith('CRAWLER_DB_ROLE='))\n"
+        "    role = role.split('=', 1)[1]\n"
         "    if args_log: Path(args_log).write_text('\\n'.join(args) + '\\n')\n"
         "    if log:\n"
-        "        volume = next((item for item in args if item.endswith(':/app/data:ro')), '')\n"
-        "        Path(log).write_text(volume.split(':', 1)[0] + '\\n')\n"
+        "        Path(log).write_text(data + '\\n')\n"
+        "    if runs_log:\n"
+        "        with open(runs_log, 'a') as runs: runs.write(f'{role} {data}\\n')\n"
         "    if env_log:\n"
         "        env_file = Path(args[args.index('--env-file') + 1])\n"
         "        Path(env_log).write_text(env_file.read_text())\n"
+        "    if role in os.environ.get('TEST_CSV_SYNC_FAIL_ROLES', '').split(','):\n"
+        "        loosen = os.environ.get('TEST_CSV_SYNC_LOOSEN_ON_FAILURE')\n"
+        "        if loosen: os.chmod(loosen, 0o640)\n"
+        "        sys.exit(1)\n"
+        "elif args[:2] == ['rm', '-f']:\n"
+        "    pass\n"
         "else:\n"
         "    raise AssertionError(args)\n",
     )
@@ -1116,6 +1128,140 @@ def test_csv_recovery_rejects_malformed_retained_web_credential(
     assert expected_error in result.stderr
     assert "postgresql://one" not in result.stderr
     assert "postgresql://two" not in result.stderr
+
+
+def _run_failed_csv_publication(
+    tmp_path: Path, fail_roles: str, *, loosen_previous: bool = False
+) -> tuple[subprocess.CompletedProcess[str], list[str], Path, Path, Path]:
+    release_root = tmp_path / "releases"
+    candidates = tmp_path / "candidates"
+    candidates.mkdir()
+    runtime_contract = "1" * 64
+    previous, _ = _create_v3_release(
+        release_root, "release-previous", runtime_contract, "a" * 40, "previous"
+    )
+    active = tmp_path / ".crawler-active-release"
+    active.symlink_to(previous)
+    live_env = tmp_path / ".env"
+    shutil.copyfile(previous / "environment.env", live_env)
+    live_env.chmod(0o600)
+    revision = "b" * 40
+    candidate_id, data_contract, archive_sha = _create_csv_candidate(
+        candidates, revision, 91, 1, {"boards.csv": b"slug\ntarget\n"}
+    )
+    env = _csv_host_test_environment(tmp_path, release_root, active, live_env, candidates)
+    _install_csv_host_docker(tmp_path / "bin")
+    runs_log = tmp_path / "sync-runs.log"
+    env["TEST_CSV_SYNC_RUNS_LOG"] = str(runs_log)
+    env["TEST_CSV_SYNC_FAIL_ROLES"] = fail_roles
+    if loosen_previous:
+        env["TEST_CSV_SYNC_LOOSEN_ON_FAILURE"] = str(previous / "environment.env")
+    bash = "/opt/homebrew/bin/bash" if Path("/opt/homebrew/bin/bash").exists() else "bash"
+    result = subprocess.run(
+        [
+            bash,
+            str(CSV_SYNC_HOST),
+            revision,
+            runtime_contract,
+            data_contract,
+            candidate_id,
+            archive_sha,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    runs = runs_log.read_text(encoding="utf-8").splitlines() if runs_log.exists() else []
+    return result, runs, active, previous, tmp_path / "journal"
+
+
+def test_failed_csv_publication_recovery_restores_previous_data(tmp_path: Path) -> None:
+    result, runs, active, previous, journal = _run_failed_csv_publication(tmp_path, "csv-sync")
+
+    assert result.returncode != 0
+    assert "requires recovery before later mutation" not in result.stderr
+    assert runs[1:] == [f"recovery-sync {previous / 'data'}"]
+    assert not journal.exists()
+    assert active.resolve() == previous
+
+
+def test_failed_csv_publication_recovery_keeps_journal(tmp_path: Path) -> None:
+    result, runs, active, previous, journal = _run_failed_csv_publication(
+        tmp_path, "csv-sync,recovery-sync"
+    )
+
+    assert result.returncode != 0
+    assert "requires recovery before later mutation" in result.stderr
+    assert runs[1:] == [f"recovery-sync {previous / 'data'}"]
+    assert journal.exists()
+    assert active.resolve() == previous
+
+
+def test_failed_csv_publication_recovery_never_mounts_target_data(tmp_path: Path) -> None:
+    result, runs, active, previous, journal = _run_failed_csv_publication(
+        tmp_path, "csv-sync", loosen_previous=True
+    )
+
+    assert result.returncode != 0
+    assert "committed crawler environment permissions are unsafe" in result.stderr
+    assert "requires recovery before later mutation" in result.stderr
+    assert [run.split(" ", 1)[0] for run in runs] == ["csv-sync"]
+    assert journal.exists()
+    assert active.resolve() == previous
+
+
+def test_failed_bootstrap_recovery_never_promotes_unsynced_target(tmp_path: Path) -> None:
+    release_root = tmp_path / "releases"
+    candidates = tmp_path / "candidates"
+    candidates.mkdir()
+    legacy, identity = _create_legacy_format2_release(release_root, "legacy.production", "b")
+    previous_revision = "c" * 40
+    active = tmp_path / ".crawler-active-release"
+    active.symlink_to(legacy)
+    live_env = tmp_path / ".env"
+    shutil.copyfile(legacy / "environment.env", live_env)
+    live_env.chmod(0o600)
+    env = _csv_host_test_environment(tmp_path, release_root, active, live_env, candidates)
+    _install_csv_host_docker(tmp_path / "bin")
+    runs_log = tmp_path / "sync-runs.log"
+    env["TEST_CSV_SYNC_RUNS_LOG"] = str(runs_log)
+    env["TEST_CSV_SYNC_FAIL_ROLES"] = "bootstrap-sync,recovery-sync"
+    candidate_id, data_contract, archive_sha = _create_csv_candidate(
+        candidates,
+        previous_revision,
+        92,
+        1,
+        {"boards.csv": b"slug\nB\n"},
+        identity["runtime_contract"],
+        [previous_revision, identity["source_revision"]],
+    )
+    bash = "/opt/homebrew/bin/bash" if Path("/opt/homebrew/bin/bash").exists() else "bash"
+    result = subprocess.run(
+        [
+            bash,
+            str(CSV_SYNC_HOST),
+            "--bootstrap-current",
+            previous_revision,
+            identity["runtime_contract"],
+            data_contract,
+            candidate_id,
+            archive_sha,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode != 0
+    assert "requires recovery before later mutation" in result.stderr
+    runs = runs_log.read_text(encoding="utf-8").splitlines()
+    assert [run.split(" ", 1)[0] for run in runs] == ["bootstrap-sync", "recovery-sync"]
+    assert active.resolve() == legacy.resolve()
+    journal = tmp_path / "journal"
+    assert journal.exists()
+    assert "SYNC_SUCCEEDED=0\n" in journal.read_text(encoding="utf-8")
 
 
 def test_current_csv_sync_runtime_environment_omits_web_credential(tmp_path: Path) -> None:

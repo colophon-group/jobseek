@@ -738,16 +738,20 @@ discard_bootstrap_candidate() {
 }
 
 cleanup() {
-  local status="$?"
+  local status="$?" recovery_status
   trap - EXIT HUP INT TERM
   set +e
   [[ -z "$NAME" ]] || docker rm -f "$NAME" >/dev/null 2>&1
   [[ -z "$RUNTIME_ENV" ]] || rm -f "$RUNTIME_ENV"
   if (( PUBLICATION_ARMED )); then
-    recover_publication || {
+    # A plain call keeps errexit active inside the recovery subshell; on the
+    # left of || bash would ignore it and clear the journal after a failure.
+    recover_publication
+    recovery_status=$?
+    if (( recovery_status != 0 )); then
       echo "ERROR: interrupted CSV publication requires recovery before later mutation" >&2
       status=1
-    }
+    fi
   fi
   if (( BOOTSTRAP_CANDIDATE_CLEANUP )); then
     discard_bootstrap_candidate || {
