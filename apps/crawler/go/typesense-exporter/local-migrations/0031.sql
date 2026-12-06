@@ -1,5 +1,3 @@
--- Running upgrade 0030 -> 0031
-
 DO $migration$
 DECLARE
     candidate_count bigint;
@@ -88,5 +86,7 @@ BEGIN
     END IF;
 END
 $migration$;;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0031' WHERE alembic_version.version_num = '0030';

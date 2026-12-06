@@ -1,5 +1,3 @@
--- Running upgrade 0015 -> 0016
-
 ALTER TABLE job_board
     ADD COLUMN IF NOT EXISTS gone_confirmation_count INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS gone_first_confirmed_at TIMESTAMPTZ,
@@ -13,6 +11,8 @@ ALTER TABLE job_board
 CREATE INDEX IF NOT EXISTS idx_jb_gone_due
     ON job_board (next_check_at, id)
     WHERE is_enabled = true AND board_status IN ('gone_pending', 'gone');;
+
+-- split-statement
 
 UPDATE job_board
 SET is_enabled = true,
@@ -33,5 +33,7 @@ SET is_enabled = true,
     leased_until = NULL,
     updated_at = now()
 WHERE board_status = 'gone';;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0016' WHERE alembic_version.version_num = '0015';

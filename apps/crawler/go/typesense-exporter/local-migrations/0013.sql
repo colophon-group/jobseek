@@ -1,5 +1,3 @@
--- Running upgrade 0012 -> 0013
-
 CREATE TABLE cross_store_reconciliation_state (
             target TEXT PRIMARY KEY
                 CHECK (target IN ('supabase', 'typesense')),
@@ -40,12 +38,16 @@ CREATE TABLE cross_store_reconciliation_state (
             updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
         );
 
+-- split-statement
+
 INSERT INTO cross_store_reconciliation_state (
             target,
             bootstrap_complete
         ) VALUES
             ('supabase', true),
             ('typesense', false);
+
+-- split-statement
 
 CREATE TABLE cross_store_reconciliation_run (
             run_id UUID PRIMARY KEY,
@@ -65,7 +67,11 @@ CREATE TABLE cross_store_reconciliation_run (
             error_class TEXT
         );
 
+-- split-statement
+
 CREATE INDEX cross_store_reconciliation_run_started_idx
         ON cross_store_reconciliation_run (started_at DESC);
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0013' WHERE alembic_version.version_num = '0012';
