@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -114,8 +115,11 @@ func TestLocalMigrationChainKeepsBaseRevisions(t *testing.T) {
 	if err := json.Unmarshal(body, &schema); err != nil {
 		t.Fatal(err)
 	}
-	if schema.Schema != localMigrationSchema {
-		t.Skipf("base manifest schema %q differs; recordedLocalMigrationStatements covers the format change", schema.Schema)
+	// Only the pull request that introduced the v2 format has a v1 base;
+	// recordedLocalMigrationStatements covers it. Remove this skip once v2
+	// is on main.
+	if schema.Schema == "jobseek.local-schema-migrations/v1" {
+		t.Skip("base manifest is v1; recordedLocalMigrationStatements covers the format change")
 	}
 	base, err := loadLocalMigrationsFrom(os.DirFS(dir), ".")
 	if err != nil {
@@ -125,13 +129,77 @@ func TestLocalMigrationChainKeepsBaseRevisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := compareLocalMigrationChains(base, current); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// compareLocalMigrationChains returns an error unless every revision of base
+// is present, unchanged and in the same position in current.
+func compareLocalMigrationChains(base, current localMigrationManifest) error {
+	if base.Schema != current.Schema {
+		return fmt.Errorf("manifest schema %q differs from base %q", current.Schema, base.Schema)
+	}
 	if len(current.Revisions) < len(base.Revisions) {
-		t.Fatalf("chain has %d revisions, base has %d", len(current.Revisions), len(base.Revisions))
+		return fmt.Errorf("chain has %d revisions, base has %d", len(current.Revisions), len(base.Revisions))
 	}
 	for i, revision := range base.Revisions {
 		if !reflect.DeepEqual(revision, current.Revisions[i]) {
-			t.Errorf("revision %s differs from the base branch", revision.ID)
+			return fmt.Errorf("revision %s differs from the base branch", revision.ID)
 		}
+	}
+	return nil
+}
+
+func TestCompareLocalMigrationChains(t *testing.T) {
+	base, err := loadLocalMigrationsFrom(localMigrationTestFS(t), "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]struct {
+		want  string
+		alter func(t *testing.T, files fstest.MapFS)
+	}{
+		"unchanged": {"", func(t *testing.T, files fstest.MapFS) {}},
+		"byte flipped": {"revision 0012 differs", func(t *testing.T, files fstest.MapFS) {
+			data := files["m/0012.sql"].Data
+			data[0] ^= 0x20
+			rehash(t, files, "0012.sql")
+		}},
+		"last revision dropped": {"chain has 41 revisions, base has 42", func(t *testing.T, files fstest.MapFS) {
+			editManifest(t, files, func(manifest map[string]any) {
+				revisions := manifest["revisions"].([]any)
+				manifest["revisions"] = revisions[:len(revisions)-1]
+				manifest["head"] = "0041"
+			})
+			delete(files, "m/0042.sql")
+		}},
+		"revisions swapped and renumbered": {"revision 0002 differs", func(t *testing.T, files fstest.MapFS) {
+			two, three := files["m/0002.sql"].Data, files["m/0003.sql"].Data
+			files["m/0002.sql"].Data = bytes.Replace(bytes.Replace(three, []byte("'0003'"), []byte("'0002'"), 1), []byte("'0002';"), []byte("'0001';"), 1)
+			files["m/0003.sql"].Data = bytes.Replace(bytes.Replace(two, []byte("'0002'"), []byte("'0003'"), 1), []byte("'0001';"), []byte("'0002';"), 1)
+			rehash(t, files, "0002.sql")
+			rehash(t, files, "0003.sql")
+		}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			files := localMigrationTestFS(t)
+			c.alter(t, files)
+			current, err := loadLocalMigrationsFrom(files, "m")
+			if err != nil {
+				t.Fatal("altered copy must still be a valid chain", err)
+			}
+			err = compareLocalMigrationChains(base, current)
+			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+				t.Fatalf("got %v, want %q", err, c.want)
+			}
+		})
+	}
+	bumped := base
+	bumped.Schema = "jobseek.local-schema-migrations/v3"
+	if err := compareLocalMigrationChains(base, bumped); err == nil || !strings.Contains(err.Error(), "manifest schema") {
+		t.Fatalf("schema bump: got %v", err)
 	}
 }
 
@@ -152,25 +220,33 @@ func localMigrationTestFS(t *testing.T) fstest.MapFS {
 	return files
 }
 
-// rehash records the current digest of file in the manifest, so a test can
-// reach the checks that run after the digest comparison.
-func rehash(t *testing.T, files fstest.MapFS, file string) {
+// editManifest rewrites the copied manifest.json through edit.
+func editManifest(t *testing.T, files fstest.MapFS, edit func(manifest map[string]any)) {
 	t.Helper()
 	var manifest map[string]any
 	if err := json.Unmarshal(files["m/manifest.json"].Data, &manifest); err != nil {
 		t.Fatal(err)
 	}
-	for _, revision := range manifest["revisions"].([]any) {
-		entry := revision.(map[string]any)
-		if entry["file"] == file {
-			entry["sha256"] = sha256Hex(files["m/"+file].Data)
-		}
-	}
+	edit(manifest)
 	body, err := json.Marshal(manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	files["m/manifest.json"] = &fstest.MapFile{Data: body}
+}
+
+// rehash records the current digest of file in the manifest, so a test can
+// reach the checks that run after the digest comparison.
+func rehash(t *testing.T, files fstest.MapFS, file string) {
+	t.Helper()
+	editManifest(t, files, func(manifest map[string]any) {
+		for _, revision := range manifest["revisions"].([]any) {
+			entry := revision.(map[string]any)
+			if entry["file"] == file {
+				entry["sha256"] = sha256Hex(files["m/"+file].Data)
+			}
+		}
+	})
 }
 
 func TestLocalMigrationChainRejectsAlteredFiles(t *testing.T) {
