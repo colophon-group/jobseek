@@ -546,7 +546,7 @@ jobs:
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
           base="$RUNNER_TEMP/base-local-migrations"
           mkdir -p "$base"
-          git archive "$BASE_SHA:apps/crawler/go/typesense-exporter/local-migrations" | tar -x -C "$base"
+          git -C "$GITHUB_WORKSPACE" archive "$BASE_SHA:apps/crawler/go/typesense-exporter/local-migrations" | tar -x -C "$base"
           JOBSEEK_BASE_LOCAL_MIGRATIONS="$base" go test -count=1 -v -run '^TestLocalMigrationChainKeepsBaseRevisions$' .
       - name: Verify first ownership, queues and executable processing
         run: |
