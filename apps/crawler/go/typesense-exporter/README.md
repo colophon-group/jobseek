@@ -252,6 +252,22 @@ work uses one database connection; per-operation deadlines and signal handling
 bound shutdown. This is a scheduler-stage port, not the final Go worker runtime
 or a claim of whole-lane resource improvement.
 
+### Registry board-disable limit
+
+`go-typesense-exporter --sync-registry` disables every enabled board whose URL
+is absent from `boards.csv` (boards whose slug is realigned to a new CSV URL
+stay enabled). Before any registry write, inside the registry transaction, it
+counts those boards. If the count exceeds max(25, 1% of enabled boards), the
+sync exits non-zero, names the count, the limit and up to ten affected board
+URLs, and commits nothing: no taxonomy, company or board change and no Redis
+publication. The disable statement is checked again against the same limit
+and rolls back the transaction if it affects more rows.
+
+`--allow-board-disables N` replaces the default limit with N for an
+intentional removal. The `sync-data` workflow passes its `allow_board_disables`
+dispatch input to the CSV publication only; recovery, bootstrap and deploy
+syncs always use the default limit.
+
 ### Committed board queue publication
 
 `go-typesense-exporter --sync-board-queues` reads a bounded JSON document from

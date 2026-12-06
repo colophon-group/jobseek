@@ -35,10 +35,11 @@ func loadRegistryTables(directory string) (map[string]registryTable, error) {
 // Database transaction only; callers receive effects after an acknowledged
 // commit. A failed or ambiguous commit never authorizes downstream publication.
 func commitRegistry(ctx context.Context, conn registryTransactionConnection, tables map[string]registryTable, plan registryPlan, boards []registryBoard) (boardSyncInput, error) {
-	return commitRegistryWithNativeEligibility(ctx, conn, tables, plan, boards, false)
+	return commitRegistryWithNativeEligibility(ctx, conn, tables, plan, boards, false, 0)
 }
 
-func commitRegistryWithNativeEligibility(ctx context.Context, conn registryTransactionConnection, tables map[string]registryTable, plan registryPlan, boards []registryBoard, requireNative bool) (boardSyncInput, error) {
+// allowBoardDisables > 0 replaces the default board-disable limit.
+func commitRegistryWithNativeEligibility(ctx context.Context, conn registryTransactionConnection, tables map[string]registryTable, plan registryPlan, boards []registryBoard, requireNative bool, allowBoardDisables int) (boardSyncInput, error) {
 	var empty boardSyncInput
 	tx, err := conn.Begin(ctx)
 	if err != nil {
@@ -52,10 +53,14 @@ func commitRegistryWithNativeEligibility(ctx context.Context, conn registryTrans
 	if _, err = tx.Exec(ctx, "SET LOCAL lock_timeout = '30s'"); err != nil {
 		return empty, err
 	}
+	removalLimit, err := checkRegistryBoardRemovals(ctx, tx, boards, allowBoardDisables)
+	if err != nil {
+		return empty, err
+	}
 	if err = executeRegistryPlan(ctx, tx, plan); err != nil {
 		return empty, err
 	}
-	effects, err := stageRegistryBoards(ctx, tx, boards, time.Now)
+	effects, err := stageRegistryBoards(ctx, tx, boards, removalLimit, time.Now)
 	if err != nil {
 		return empty, err
 	}
@@ -81,8 +86,9 @@ func runRegistry(args []string) error {
 	source := flags.String("source-data-dir", "", "verified checkout CSV directory")
 	dry := flags.Bool("dry-run", false, "prepare without database or queue writes")
 	requireNative := flags.Bool("require-native", false, "require native monitor and detail support before publication")
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		return errors.New("usage: --sync-registry [--source-data-dir DIR] [--dry-run] [--require-native]")
+	allowBoardDisables := flags.Int("allow-board-disables", 0, "allow this many enabled boards to be disabled instead of the default limit")
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || *allowBoardDisables < 0 {
+		return errors.New("usage: --sync-registry [--source-data-dir DIR] [--dry-run] [--require-native] [--allow-board-disables N]")
 	}
 	if *requireNative && *dry {
 		return errors.New("native eligibility requires the canonical registry transaction; --require-native cannot use --dry-run")
@@ -169,7 +175,7 @@ func runRegistry(args []string) error {
 			return err
 		}
 	}
-	effects, err := commitRegistryWithNativeEligibility(ctx, conn, tables, plan, boards, *requireNative)
+	effects, err := commitRegistryWithNativeEligibility(ctx, conn, tables, plan, boards, *requireNative, *allowBoardDisables)
 	if err != nil {
 		return err
 	}

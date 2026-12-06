@@ -17,6 +17,9 @@ OWNER=${JOBSEEK_OWNER:-colophon-group}
 RUNTIME_ENV_ROOT=${JOBSEEK_RUNTIME_ENV_ROOT:-/run/lock}
 CSV_NATIVE_TOOL_DIR=${JOBSEEK_CSV_NATIVE_TOOL_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
 CSV_NATIVE_TOOL_REVISION=${JOBSEEK_CSV_TOOL_REVISION:-${JOBSEEK_DEPLOY_REVISION:-}}
+# Operator allowance for a publication that disables more boards than the
+# registry sync's default limit. Recovery and bootstrap syncs never use it.
+ALLOW_BOARD_DISABLES=${SYNC_ALLOW_BOARD_DISABLES:-}
 [[ -f "$CSV_NATIVE_TOOL_DIR/native-deploy-tools.sh" && ! -L "$CSV_NATIVE_TOOL_DIR/native-deploy-tools.sh" ]] || {
   echo "ERROR: native CSV deployment helper is unavailable or unsafe" >&2
   exit 1
@@ -385,6 +388,9 @@ sync_release_data() {
       return 1
     }
     command_args+=(--require-native)
+  fi
+  if [[ "$role" == csv-sync && -n "$ALLOW_BOARD_DISABLES" ]]; then
+    command_args+=(--allow-board-disables "$ALLOW_BOARD_DISABLES")
   fi
   build_runtime_env "$release" "$maintenance_backend"
   NAME="crawler-csv-data-sync-${BASHPID}"
@@ -850,6 +856,10 @@ MODE="${6:-}"
 }
 [[ -z "$MODE" || "$MODE" == --check-runtime ]] || {
   echo "ERROR: usage: $USAGE" >&2
+  exit 1
+}
+[[ -z "$ALLOW_BOARD_DISABLES" || "$ALLOW_BOARD_DISABLES" =~ ^[1-9][0-9]{0,5}$ ]] || {
+  echo "ERROR: SYNC_ALLOW_BOARD_DISABLES must be a positive whole number" >&2
   exit 1
 }
 

@@ -106,12 +106,14 @@ def test_parked_repair_uses_selected_cli_without_retry(
 @pytest.mark.parametrize("role", ["csv-sync", "recovery-sync", "bootstrap-sync"])
 @pytest.mark.parametrize(("capability", "runtime_capability"), [("v1", ""), ("v1", "v1"), ("", "")])
 @pytest.mark.parametrize("status", [0, 29])
+@pytest.mark.parametrize("allowance", ["", "120"])
 def test_csv_recovery_uses_retained_image_capability_and_never_retries(
     tmp_path: Path,
     role: str,
     capability: str,
     runtime_capability: str,
     status: int,
+    allowance: str,
 ) -> None:
     log = tmp_path / "calls"
     sync = function("scripts/crawler-csv-sync-host.sh", "sync_release_data", "write_journal")
@@ -124,6 +126,7 @@ verify_release_generation() {
   ACTIVE_IMAGE_REF="$TEST_IMAGE"; ACTIVE_RELEASE_FORMAT=3; ACTIVE_DATA_DIR="$TEST_ROOT/data"
 }
 build_runtime_env() { RUNTIME_ENV="$TEST_ROOT/runtime.env"; : >"$RUNTIME_ENV"; }
+ALLOW_BOARD_DISABLES="$TEST_ALLOWANCE"
 docker() {
   if [[ "$1 $2" == "image inspect" ]]; then
     if [[ "$4" == *default-native-runtime* ]]; then
@@ -150,6 +153,7 @@ sync_release_data "$TEST_ROOT/release" "$TEST_ROLE"
             "TEST_RUNTIME_CAPABILITY": runtime_capability,
             "TEST_ROLE": role,
             "TEST_STATUS": str(status),
+            "TEST_ALLOWANCE": allowance,
         },
         text=True,
         capture_output=True,
@@ -166,6 +170,8 @@ sync_release_data "$TEST_ROOT/release" "$TEST_ROLE"
     command = "go-typesense-exporter --sync-registry"
     if runtime_capability == "v1":
         command += " --require-native"
+    if allowance and role == "csv-sync":
+        command += " --allow-board-disables " + allowance
     assert calls[0].endswith(IMAGE + " " + command)
     assert f"-v {tmp_path}/data:/app/data:ro" in calls[0]
     assert f"-e CRAWLER_DB_ROLE={role}" in calls[0]
