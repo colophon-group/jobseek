@@ -17,6 +17,8 @@ OWNER=${JOBSEEK_OWNER:-colophon-group}
 RUNTIME_ENV_ROOT=${JOBSEEK_RUNTIME_ENV_ROOT:-/run/lock}
 CSV_NATIVE_TOOL_DIR=${JOBSEEK_CSV_NATIVE_TOOL_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
 CSV_NATIVE_TOOL_REVISION=${JOBSEEK_CSV_TOOL_REVISION:-${JOBSEEK_DEPLOY_REVISION:-}}
+# Operator allowance for boards one CSV publication may disable.
+ALLOW_BOARD_DISABLES=${SYNC_ALLOW_BOARD_DISABLES:-}
 [[ -f "$CSV_NATIVE_TOOL_DIR/native-deploy-tools.sh" && ! -L "$CSV_NATIVE_TOOL_DIR/native-deploy-tools.sh" ]] || {
   echo "ERROR: native CSV deployment helper is unavailable or unsafe" >&2
   exit 1
@@ -394,6 +396,30 @@ sync_release_data() {
   rm -f "$RUNTIME_ENV"
   RUNTIME_ENV=""
   NAME=""
+}
+
+# Read-only preflight under the mutation lock: the active image counts the
+# enabled boards a sync of the candidate CSVs would disable. Exit status 65 is
+# a refusal. Called with || so errexit is off here; every step returns
+# explicitly.
+check_board_disables() {
+  local generation="$1" status=0
+  local -a command_args=(
+    go-typesense-exporter --sync-registry --check-board-disables
+    --refusal-dispatch "gh workflow run sync-data.yml -R ${OWNER}/jobseek -f revision=${REVISION}"
+  )
+  if [[ -n "$ALLOW_BOARD_DISABLES" ]]; then
+    command_args+=(--allow-board-disables "$ALLOW_BOARD_DISABLES")
+  fi
+  build_runtime_env "$generation" native || return 1
+  NAME="crawler-csv-board-disable-check-${BASHPID}"
+  docker run --rm --name "$NAME" --env-file "$RUNTIME_ENV" --network host \
+    -v "$generation/data:/app/data:ro" -e CRAWLER_DB_ROLE=csv-sync-check \
+    "$ACTIVE_IMAGE_REF" "${command_args[@]}" || status=$?
+  rm -f "$RUNTIME_ENV" || return 1
+  RUNTIME_ENV=""
+  NAME=""
+  return "$status"
 }
 
 write_journal() {
@@ -856,6 +882,10 @@ MODE="${6:-}"
   echo "ERROR: usage: $USAGE" >&2
   exit 1
 }
+[[ -z "$ALLOW_BOARD_DISABLES" || "$ALLOW_BOARD_DISABLES" =~ ^(0|[1-9][0-9]{0,5})$ ]] || {
+  echo "ERROR: SYNC_ALLOW_BOARD_DISABLES must be a non-negative whole number" >&2
+  exit 1
+}
 
 if [[ -e "$PUBLICATION_JOURNAL" ]]; then
   if [[ "$MODE" == --check-runtime ]]; then
@@ -889,6 +919,14 @@ if active_data_contract_matches "$DATA_CONTRACT_SHA256"; then
   exit 0
 fi
 verify_runtime_contract "$RUNTIME_CONTRACT_SHA256"
+board_check_status=0
+check_board_disables "$candidate_generation" || board_check_status=$?
+if (( board_check_status != 0 )); then
+  (( board_check_status != 65 )) || \
+    echo "ERROR: CSV publication refused before any write; no journal was written" >&2
+  discard_candidate_generation "$candidate_generation"
+  exit "$board_check_status"
+fi
 previous_release="$ACTIVE_RELEASE"
 write_journal 0 "$previous_release" "$candidate_generation" restore-previous
 PUBLICATION_ARMED=1

@@ -778,7 +778,17 @@ def _install_csv_host_docker(binary_dir: Path) -> None:
         "        if '=' in line: values.setdefault(*line.split('=', 1))\n"
         "    for key in ('CRAWLER_IMAGE_REF', 'BROWSER_IMAGE_REF', 'SHIM_IMAGE_REF'):\n"
         "        if not (Path(__file__).parent / f'omit-{key}').exists(): print(values[key])\n"
+        "elif args[:1] == ['run'] and '--check-board-disables' in args:\n"
+        "    check_log = os.environ.get('TEST_CSV_CHECK_ARGS_LOG')\n"
+        "    order_log = os.environ.get('TEST_CSV_RUN_ORDER_LOG')\n"
+        "    if check_log: Path(check_log).write_text('\\n'.join(args) + '\\n')\n"
+        "    if order_log:\n"
+        "        with open(order_log, 'a') as handle: handle.write('check\\n')\n"
+        "    sys.exit(int(os.environ.get('TEST_CSV_CHECK_EXIT', '0')))\n"
         "elif args[:1] == ['run']:\n"
+        "    order_log = os.environ.get('TEST_CSV_RUN_ORDER_LOG')\n"
+        "    if order_log:\n"
+        "        with open(order_log, 'a') as handle: handle.write('sync\\n')\n"
         "    log = os.environ.get('TEST_CSV_SYNC_LOG')\n"
         "    env_log = os.environ.get('TEST_CSV_SYNC_ENV_LOG')\n"
         "    args_log = os.environ.get('TEST_CSV_SYNC_ARGS_LOG')\n"
@@ -1311,6 +1321,300 @@ def test_current_csv_sync_runtime_environment_omits_web_credential(tmp_path: Pat
     assert "uv" not in arguments
     assert "--env-file" in arguments
     assert f"{active.resolve() / 'data'}:/app/data:ro" in arguments
+
+
+def _csv_board_check_case(tmp_path: Path) -> tuple[list[str], dict[str, str], Path, Path, Path]:
+    release_root = tmp_path / "releases"
+    candidates = tmp_path / "candidates"
+    candidates.mkdir()
+    runtime_contract = "1" * 64
+    current, _ = _create_v3_release(
+        release_root, "release-current", runtime_contract, "a" * 40, "current"
+    )
+    active = tmp_path / ".crawler-active-release"
+    active.symlink_to(current)
+    live_env = tmp_path / ".env"
+    shutil.copyfile(current / "environment.env", live_env)
+    live_env.chmod(0o600)
+    revision = "b" * 40
+    candidate_id, data_contract, archive_sha = _create_csv_candidate(
+        candidates, revision, 91, 1, {"boards.csv": b"slug\nnext\n"}
+    )
+    env = _csv_host_test_environment(tmp_path, release_root, active, live_env, candidates)
+    _install_csv_host_docker(tmp_path / "bin")
+    env["TEST_CSV_CHECK_ARGS_LOG"] = str(tmp_path / "check-args.log")
+    env["TEST_CSV_SYNC_ARGS_LOG"] = str(tmp_path / "sync-args.log")
+    env["TEST_CSV_RUN_ORDER_LOG"] = str(tmp_path / "run-order.log")
+    bash = "/opt/homebrew/bin/bash" if Path("/opt/homebrew/bin/bash").exists() else "bash"
+    command = [
+        bash,
+        str(CSV_SYNC_HOST),
+        revision,
+        runtime_contract,
+        data_contract,
+        candidate_id,
+        archive_sha,
+    ]
+    return command, env, release_root, current, active
+
+
+def test_csv_publication_board_disable_refusal_writes_no_journal(tmp_path: Path) -> None:
+    command, env, release_root, current, active = _csv_board_check_case(tmp_path)
+    env["TEST_CSV_CHECK_EXIT"] = "65"
+
+    result = subprocess.run(command, check=False, capture_output=True, text=True, env=env)
+
+    assert result.returncode == 65, result.stderr
+    assert "CSV publication refused before any write" in result.stderr
+    assert not (tmp_path / "journal").exists()
+    assert active.resolve() == current.resolve()
+    assert list(release_root.glob("data-*")) == []
+    assert not (tmp_path / "sync-args.log").exists()
+    assert (tmp_path / "run-order.log").read_text().splitlines() == ["check"]
+    assert list(tmp_path.glob("jobseek-csv-sync-env.*")) == []
+    arguments = (tmp_path / "check-args.log").read_text().splitlines()
+    image = arguments[arguments.index("go-typesense-exporter") - 1]
+    assert f"CRAWLER_IMAGE_REF={image}\n" in (current / "environment.env").read_text()
+    assert arguments[arguments.index("go-typesense-exporter") :] == [
+        "go-typesense-exporter",
+        "--sync-registry",
+        "--check-board-disables",
+        "--refusal-dispatch",
+        "gh workflow run sync-data.yml -R colophon-group/jobseek -f revision=" + "b" * 40,
+    ]
+    mounts = [item for item in arguments if item.endswith(":/app/data:ro")]
+    assert len(mounts) == 1
+    assert Path(mounts[0].split(":", 1)[0]).parent.parent == release_root
+    assert Path(mounts[0].split(":", 1)[0]).parent.name.startswith("data-" + "b" * 40)
+
+
+def test_csv_publication_board_disable_check_failure_fails_closed(tmp_path: Path) -> None:
+    # An image without the check rejects the flag with a usage error.
+    command, env, release_root, current, active = _csv_board_check_case(tmp_path)
+    env["TEST_CSV_CHECK_EXIT"] = "1"
+
+    result = subprocess.run(command, check=False, capture_output=True, text=True, env=env)
+
+    assert result.returncode == 1
+    assert not (tmp_path / "journal").exists()
+    assert active.resolve() == current.resolve()
+    assert list(release_root.glob("data-*")) == []
+    assert not (tmp_path / "sync-args.log").exists()
+
+
+def test_csv_publication_passes_allowance_to_board_disable_check(tmp_path: Path) -> None:
+    command, env, _, current, active = _csv_board_check_case(tmp_path)
+    env["SYNC_ALLOW_BOARD_DISABLES"] = "120"
+
+    result = subprocess.run(command, check=False, capture_output=True, text=True, env=env)
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "run-order.log").read_text().splitlines() == ["check", "sync"]
+    assert (tmp_path / "check-args.log").read_text().splitlines()[-2:] == [
+        "--allow-board-disables",
+        "120",
+    ]
+    assert "--allow-board-disables" not in (tmp_path / "sync-args.log").read_text()
+    assert active.resolve() != current.resolve()
+    assert not (tmp_path / "journal").exists()
+
+
+@pytest.mark.parametrize("allowance", ["-1", "1e3", "01", "1234567", " 5"])
+def test_csv_publication_rejects_invalid_allowance_before_mutation(
+    tmp_path: Path, allowance: str
+) -> None:
+    command, env, release_root, current, active = _csv_board_check_case(tmp_path)
+    env["SYNC_ALLOW_BOARD_DISABLES"] = allowance
+
+    result = subprocess.run(command, check=False, capture_output=True, text=True, env=env)
+
+    assert result.returncode == 1
+    assert "SYNC_ALLOW_BOARD_DISABLES must be a non-negative whole number" in result.stderr
+    assert not (tmp_path / "run-order.log").exists()
+    assert active.resolve() == current.resolve()
+    assert list(release_root.glob("data-*")) == []
+
+
+def test_csv_board_disable_check_runs_under_lock_before_journal() -> None:
+    sync_host = CSV_SYNC_HOST.read_text()
+    main_flow = sync_host[
+        sync_host.index('\nload_committed_release\nprune_publications "$CANDIDATE_ID"') :
+    ]
+
+    runtime = main_flow.index('verify_runtime_contract "$RUNTIME_CONTRACT_SHA256"')
+    check = main_flow.index('check_board_disables "$candidate_generation" || board_check_status=$?')
+    previous = main_flow.index('previous_release="$ACTIVE_RELEASE"')
+    journal = main_flow.index("write_journal 0")
+    sync = main_flow.index("sync_release_data")
+    assert runtime < check < previous < journal < sync
+
+    function = sync_host[
+        sync_host.index("check_board_disables() {") : sync_host.index("write_journal() {")
+    ]
+    assert 'build_runtime_env "$generation" native || return 1' in function
+    assert '"$ACTIVE_IMAGE_REF"' in function
+    assert '-v "$generation/data:/app/data:ro"' in function
+    assert 'rm -f "$RUNTIME_ENV" || return 1' in function
+
+
+def test_board_disable_allowance_inputs_reach_both_publication_paths() -> None:
+    sync_workflow = yaml.safe_load(SYNC_DATA_WORKFLOW.read_text())
+    sync_inputs = sync_workflow[True]["workflow_dispatch"]["inputs"]
+    assert sync_inputs["allow_board_disables"]["type"] == "string"
+    sync_job = sync_workflow["jobs"]["sync"]
+    assert sync_job["env"]["SYNC_ALLOW_BOARD_DISABLES"] == "${{ inputs.allow_board_disables }}"
+    validation = next(
+        step for step in sync_job["steps"] if step.get("name") == "Validate requested data snapshot"
+    )
+    assert "allow_board_disables must be a non-negative whole number" in validation["run"]
+    ssh = next(step for step in sync_job["steps"] if step.get("name") == "Run sync via SSH")
+    assert "SYNC_ALLOW_BOARD_DISABLES" in ssh["with"]["envs"].split(",")
+
+    deploy_workflow = yaml.safe_load(DEPLOY_WORKFLOW.read_text())
+    deploy_inputs = deploy_workflow[True]["workflow_dispatch"]["inputs"]
+    assert deploy_inputs["allow_board_disables"]["type"] == "string"
+    preflight = deploy_workflow["jobs"]["preflight"]["steps"]
+    validation = next(
+        step for step in preflight if step.get("name") == "Validate board-disable allowance"
+    )
+    assert validation["env"]["ALLOW_BOARD_DISABLES"] == "${{ inputs.allow_board_disables }}"
+    deploy_step = next(
+        step
+        for step in deploy_workflow["jobs"]["deploy"]["steps"]
+        if step.get("name") == "Deploy via SSH"
+    )
+    assert "JOBSEEK_ALLOW_BOARD_DISABLES" in deploy_step["with"]["envs"].split(",")
+    assert (
+        deploy_step["env"]["JOBSEEK_ALLOW_BOARD_DISABLES"] == "${{ inputs.allow_board_disables }}"
+    )
+    for value, valid in (
+        ("", True),
+        ("0", True),
+        ("85", True),
+        ("-1", False),
+        ("01", False),
+        ("x", False),
+    ):
+        result = subprocess.run(
+            ["bash", "-c", validation["run"]],
+            env={**os.environ, "ALLOW_BOARD_DISABLES": value},
+            capture_output=True,
+            check=False,
+        )
+        assert (result.returncode == 0) is valid, value
+    pattern = "=~ ^(0|[1-9][0-9]{0,5})$ ]]"
+    sync_validation = next(
+        step for step in sync_job["steps"] if step.get("name") == "Validate requested data snapshot"
+    )
+    for text in (sync_validation["run"], CSV_SYNC_HOST.read_text(), DEPLOY_SH.read_text()):
+        assert pattern in text
+
+
+def test_deploy_board_disable_check_precedes_arm_recovery_quiescence_and_migration() -> None:
+    script = DEPLOY_SH.read_text()
+
+    initialize = script.index("\ninitialize_ghcr_docker_config\n")
+    headroom = script.index("\nensure_deploy_disk_headroom\n")
+    pull = script.index('\ndocker pull --quiet "$CRAWLER_IMAGE_REF" >/dev/null\n')
+    check = script.index("\ncheck_forward_board_disables\n")
+    snapshot = script.index("\nverify_active_deploy_snapshot\n")
+    arm = script.index("\narm_deploy_rollback\n")
+    recover = script.index('crawler-csv-sync-host.sh" --recover-only')
+    bootstrap = script.index("\n  --bootstrap-current \\")
+    maintenance = script.index("\nstart_maintenance_window\n")
+    quiesce = script.index("\nstop_crawler_services 60")
+    migrate = script.index("  --migrate-local\n")
+    forward_sync = script.index("\nFORWARD_SYNC_STARTED=1\n")
+    assert (
+        initialize
+        < headroom
+        < pull
+        < check
+        < snapshot
+        < arm
+        < recover
+        < bootstrap
+        < maintenance
+        < quiesce
+        < migrate
+        < forward_sync
+    )
+    assert script.count("\nensure_deploy_disk_headroom\n") == 1
+
+
+@pytest.mark.parametrize(
+    ("allowance", "expected_tail"),
+    [
+        (
+            "",
+            [
+                "--refusal-dispatch",
+                "gh workflow run deploy-crawler-browser.yml -R colophon-group/jobseek --ref main",
+            ],
+        ),
+        (
+            "400",
+            [
+                "--refusal-dispatch",
+                "gh workflow run deploy-crawler-browser.yml -R colophon-group/jobseek --ref main",
+                "--allow-board-disables",
+                "400",
+            ],
+        ),
+    ],
+)
+def test_deploy_board_disable_check_runs_new_image_with_baked_data(
+    tmp_path: Path, allowance: str, expected_tail: list[str]
+) -> None:
+    script = DEPLOY_SH.read_text()
+    function = script[
+        script.index("check_forward_board_disables() {") : script.index(
+            "verify_compose_service_image() {"
+        )
+    ]
+    binary_dir = tmp_path / "bin"
+    binary_dir.mkdir()
+    args_log = tmp_path / "docker-args.log"
+    _write_executable(
+        binary_dir / "docker",
+        f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" >"{args_log}"\nexit "${{DOCKER_EXIT:-0}}"\n',
+    )
+    harness = "\n".join(
+        (
+            "set -euo pipefail",
+            "OWNER=colophon-group",
+            'CRAWLER_IMAGE_REF="ghcr.io/colophon-group/jobseek-crawler@sha256:' + "e" * 64 + '"',
+            "MAINTENANCE_PROVENANCE_LABELS=(--label jobseek.maintenance.operation=crawler-deploy)",
+            f'ALLOW_BOARD_DISABLES="{allowance}"',
+            function,
+            "check_forward_board_disables",
+        )
+    )
+    for docker_exit in ("0", "65"):
+        result = subprocess.run(
+            ["bash", "-c", harness],
+            check=False,
+            capture_output=True,
+            text=True,
+            env={
+                **os.environ,
+                "PATH": f"{binary_dir}:{os.environ['PATH']}",
+                "DOCKER_EXIT": docker_exit,
+            },
+        )
+        assert result.returncode == int(docker_exit), result.stderr
+    arguments = args_log.read_text().splitlines()
+    assert arguments[:2] == ["run", "--rm"]
+    assert "-v" not in arguments
+    assert not any(item.endswith(":/app/data:ro") for item in arguments)
+    assert "LOCAL_DATABASE_URL" in arguments
+    image = arguments.index("ghcr.io/colophon-group/jobseek-crawler@sha256:" + "e" * 64)
+    assert arguments[image + 1 :] == [
+        "go-typesense-exporter",
+        "--sync-registry",
+        "--check-board-disables",
+        *expected_tail,
+    ]
 
 
 def test_legacy_format1_bootstrap_rejects_any_unattested_override_without_mutation(

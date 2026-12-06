@@ -227,6 +227,61 @@ the legacy raw-ID lookup is insufficient retirement evidence for mutation.
 from `apps/crawler` with `PYTHONPATH=. python
 go/typesense-exporter/testdata/generate_deadletter_fixture.py`.
 
+## Registry board-disable check
+
+`go-typesense-exporter --sync-registry` disables every enabled board whose URL
+is absent from `boards.csv`; a board whose slug is realigned to a new CSV URL
+stays enabled. Before a sync, both publication paths run
+`go-typesense-exporter --sync-registry --check-board-disables` with the CSVs
+the sync will apply:
+
+- `sync-data` (`scripts/crawler-csv-sync-host.sh`) runs it with the active
+  crawler image and the candidate CSVs mounted read-only, under the mutation
+  lock, before it writes the publication journal.
+- The crawler deploy (`apps/crawler/deploy.sh`) pulls the new image and runs it
+  with the image's own `/app/data`, before it arms rollback, recovers or
+  bootstraps CSV data, opens the maintenance window, stops writers or migrates.
+
+The check opens a read-only session (`default_transaction_read_only=on`) and
+counts, in one read-only repeatable-read transaction, the enabled boards the
+sync would disable. It runs no DDL and writes nothing. It logs
+`sync.registry.board_disable_check` with `enabled_boards`, `board_disables`,
+`limit`, `allowance` and `refused`, and exits with status 65 when the count is
+above the limit: max(25, 1% of enabled boards), or the operator allowance if
+that is higher.
+
+Flags, accepted only with `--check-board-disables`:
+`--allow-board-disables N` raises the limit to N for this run;
+`--refusal-dispatch COMMAND` names the command that reruns the publication.
+A binary without the check rejects the flag with a usage error, so a caller
+fails closed. The sync's `sync.registry.local_committed` event reports the
+rows the disable statement changed as `boards_disabled`.
+
+### When a sync is refused
+
+A refusal means the publication stopped before any registry, Redis or
+Typesense write: `sync-data` wrote no journal and discarded its candidate
+generation; the deploy armed, stopped and migrated nothing. The error names
+the count, the limit, up to ten affected board URLs and the exact dispatch
+that applies the change anyway. Check the listed boards first; if the removal
+is intended, run the named dispatch.
+
+For a CSV-only push (the `sync-data` publication):
+
+```bash
+gh workflow run sync-data.yml -R colophon-group/jobseek -f revision=<sha> -f allow_board_disables=<count>
+```
+
+For a push that changes the crawler runtime, the deploy applies the CSVs:
+
+```bash
+gh workflow run deploy-crawler-browser.yml -R colophon-group/jobseek --ref main -f allow_board_disables=<count>
+```
+
+The allowance is a ceiling for that run: the sync proceeds when it would
+disable at most that many boards. Deploy rollbacks and publication recovery
+re-apply an earlier generation and do not run the check.
+
 ## Expired-lease recovery loop
 
 `go-typesense-exporter --reap-leases` is the worker's supervised Go recovery

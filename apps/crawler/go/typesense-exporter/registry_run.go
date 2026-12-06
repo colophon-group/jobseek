@@ -55,7 +55,7 @@ func commitRegistryWithNativeEligibility(ctx context.Context, conn registryTrans
 	if err = executeRegistryPlan(ctx, tx, plan); err != nil {
 		return empty, err
 	}
-	effects, err := stageRegistryBoards(ctx, tx, boards, time.Now)
+	effects, disabled, err := stageRegistryBoards(ctx, tx, boards, time.Now)
 	if err != nil {
 		return empty, err
 	}
@@ -71,7 +71,7 @@ func commitRegistryWithNativeEligibility(ctx context.Context, conn registryTrans
 	if err = tx.Commit(ctx); err != nil {
 		return empty, err
 	}
-	slog.Info("sync.registry.local_committed", "engine", "go", "boards", len(effects.Schedules), "resolved_misses", count)
+	slog.Info("sync.registry.local_committed", "engine", "go", "boards", len(effects.Schedules), "boards_disabled", disabled, "resolved_misses", count)
 	return effects, nil
 }
 
@@ -81,11 +81,20 @@ func runRegistry(args []string) error {
 	source := flags.String("source-data-dir", "", "verified checkout CSV directory")
 	dry := flags.Bool("dry-run", false, "prepare without database or queue writes")
 	requireNative := flags.Bool("require-native", false, "require native monitor and detail support before publication")
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		return errors.New("usage: --sync-registry [--source-data-dir DIR] [--dry-run] [--require-native]")
+	check := flags.Bool("check-board-disables", false, "count, read-only, the enabled boards the sync would disable and refuse above the limit")
+	allowance := flags.Int("allow-board-disables", 0, "with --check-board-disables, raise the limit to this many boards")
+	dispatch := flags.String("refusal-dispatch", "", "with --check-board-disables, the command a refusal names to rerun the publication")
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || *allowance < 0 {
+		return errors.New("usage: --sync-registry [--source-data-dir DIR] [--dry-run] [--require-native] | --sync-registry --check-board-disables [--source-data-dir DIR] [--allow-board-disables N] [--refusal-dispatch COMMAND]")
 	}
 	if *requireNative && *dry {
 		return errors.New("native eligibility requires the canonical registry transaction; --require-native cannot use --dry-run")
+	}
+	if *check && (*dry || *requireNative) {
+		return errors.New("--check-board-disables cannot use --dry-run or --require-native")
+	}
+	if !*check && (*allowance != 0 || *dispatch != "") {
+		return errors.New("--allow-board-disables and --refusal-dispatch require --check-board-disables")
 	}
 	directory, err := registryDataDirectory(*source)
 	if err != nil {
@@ -118,6 +127,15 @@ func runRegistry(args []string) error {
 			return errors.New("native registry requires every input board to be valid")
 		}
 	}
+	if *check {
+		dsn := os.Getenv("LOCAL_DATABASE_URL")
+		if dsn == "" {
+			return errors.New("LOCAL_DATABASE_URL is required")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		return checkRegistryBoardDisables(ctx, dsn, boards, *allowance, *dispatch)
+	}
 	if *dry {
 		slog.Info("sync.registry.dry_run", "engine", "go", "companies", len(tables["companies"].Rows), "boards", len(boards), "statements", len(plan))
 		return nil
@@ -130,19 +148,13 @@ func runRegistry(args []string) error {
 	if dsn == "" {
 		return errors.New("LOCAL_DATABASE_URL is required")
 	}
-	config, err := pgxpool.ParseConfig(dsn)
+	config, err := registryPoolConfig(dsn, "jobseek:crawler:deploy-sync|registry:local")
 	if err != nil {
-		return errors.New("invalid local registry database configuration")
+		return err
 	}
-	config.MinConns = 0
-	config.MaxConns = 1
-	config.ConnConfig.ConnectTimeout = 15 * time.Second
-	config.ConnConfig.RuntimeParams["application_name"] = "jobseek:crawler:deploy-sync|registry:local"
-	config.ConnConfig.RuntimeParams["statement_timeout"] = "30000"
-	config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "60000"
-	pool, err := pgxpool.NewWithConfig(ctx, config)
+	pool, err := openRegistryPool(ctx, config)
 	if err != nil {
-		return errors.New("registry database unavailable")
+		return err
 	}
 	defer pool.Close()
 	conn, err := pool.Acquire(ctx)
@@ -216,4 +228,26 @@ func runRegistry(args []string) error {
 	}
 	slog.Info("sync.complete", "engine", "go", "companies", len(tables["companies"].Rows), "boards", len(boards))
 	return ctx.Err()
+}
+
+func registryPoolConfig(dsn, applicationName string) (*pgxpool.Config, error) {
+	config, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, errors.New("invalid local registry database configuration")
+	}
+	config.MinConns = 0
+	config.MaxConns = 1
+	config.ConnConfig.ConnectTimeout = 15 * time.Second
+	config.ConnConfig.RuntimeParams["application_name"] = applicationName
+	config.ConnConfig.RuntimeParams["statement_timeout"] = "30000"
+	config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "60000"
+	return config, nil
+}
+
+func openRegistryPool(ctx context.Context, config *pgxpool.Config) (*pgxpool.Pool, error) {
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return nil, errors.New("registry database unavailable")
+	}
+	return pool, nil
 }

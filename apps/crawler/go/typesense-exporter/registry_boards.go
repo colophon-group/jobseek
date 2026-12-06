@@ -63,12 +63,14 @@ func executeRegistryPlan(ctx context.Context, tx pgx.Tx, plan registryPlan) erro
 	return nil
 }
 
-// Return only deferred effects. The caller must commit the encompassing local
-// transaction before publishing them to Redis or Typesense.
-func stageRegistryBoards(ctx context.Context, tx pgx.Tx, boards []registryBoard, clock func() time.Time) (boardSyncInput, error) {
+// Return only deferred effects and the number of boards the disable step
+// changed. The caller must commit the encompassing local transaction before
+// publishing the effects to Redis or Typesense.
+func stageRegistryBoards(ctx context.Context, tx pgx.Tx, boards []registryBoard, clock func() time.Time) (boardSyncInput, int64, error) {
 	effects := boardSyncInput{Schedules: []boardSyncSchedule{}, Orphans: [][]string{}}
+	var disabled int64
 	if len(boards) == 0 {
-		return effects, nil
+		return effects, disabled, nil
 	}
 	companies, urls, monitors, metadata, domains := []string{}, []string{}, []string{}, []string{}, []string{}
 	slugs := []*string{}
@@ -89,11 +91,11 @@ func stageRegistryBoards(ctx context.Context, tx pgx.Tx, boards []registryBoard,
 	}
 	sql, err := registrySQL("_FETCH_BOARD_COMPANY_REHOMES_LOCAL")
 	if err != nil {
-		return effects, err
+		return effects, disabled, err
 	}
 	rows, err := tx.Query(ctx, sql, companies, slugs, urls)
 	if err != nil {
-		return effects, err
+		return effects, disabled, err
 	}
 	rehomes := map[string]string{}
 	rehomeIDs, rehomeCompanies := []string{}, []string{}
@@ -101,12 +103,12 @@ func stageRegistryBoards(ctx context.Context, tx pgx.Tx, boards []registryBoard,
 		var id, company string
 		if err = rows.Scan(&id, &company); err != nil {
 			rows.Close()
-			return effects, err
+			return effects, disabled, err
 		}
 		if prior, exists := rehomes[id]; exists {
 			if prior != company {
 				rows.Close()
-				return effects, errors.New("board resolves to multiple companies")
+				return effects, disabled, errors.New("board resolves to multiple companies")
 			}
 			continue
 		}
@@ -117,20 +119,20 @@ func stageRegistryBoards(ctx context.Context, tx pgx.Tx, boards []registryBoard,
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return effects, err
+		return effects, disabled, err
 	}
 	plan := registryPlan{}
 	plan.add("_REALIGN_RENAMED_BOARD_URLS_LOCAL", companies, slugs, urls)
 	if err = executeRegistryPlan(ctx, tx, plan); err != nil {
-		return effects, err
+		return effects, disabled, err
 	}
 	sql, err = registrySQL("_UPSERT_BOARD_LOCAL")
 	if err != nil {
-		return effects, err
+		return effects, disabled, err
 	}
 	rows, err = tx.Query(ctx, sql, companies, slugs, urls, monitors, metadata, checks, scrapes, domains, monBrowser, scrBrowser, enabled)
 	if err != nil {
-		return effects, err
+		return effects, disabled, err
 	}
 	type authoritativeBoard struct {
 		ID, Company, URL, Status string
@@ -142,21 +144,21 @@ func stageRegistryBoards(ctx context.Context, tx pgx.Tx, boards []registryBoard,
 		var b authoritativeBoard
 		if err = rows.Scan(&b.ID, &b.Company, &b.URL, &b.Metadata, &b.Due, &b.Status); err != nil {
 			rows.Close()
-			return effects, err
+			return effects, disabled, err
 		}
 		byURL[b.URL] = b
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return effects, err
+		return effects, disabled, err
 	}
 	now := clock()
 	stamp := float64(now.Unix()) + float64(now.Nanosecond())/1e9
 	for _, b := range boards {
 		row, found := byURL[b.URL]
 		if !found {
-			return effects, errors.New("local board sync could not resolve every CSV company")
+			return effects, disabled, errors.New("local board sync could not resolve every CSV company")
 		}
 		recovering := row.Status == "quarantined" || row.Status == "gone_pending" || row.Status == "gone"
 		due := stamp
@@ -165,7 +167,7 @@ func stageRegistryBoards(ctx context.Context, tx pgx.Tx, boards []registryBoard,
 		}
 		body, err := registryRedisMetadata(row.Metadata)
 		if err != nil {
-			return effects, err
+			return effects, disabled, err
 		}
 		slug := ""
 		if b.Slug != nil {
@@ -184,24 +186,32 @@ func stageRegistryBoards(ctx context.Context, tx pgx.Tx, boards []registryBoard,
 	if len(rehomeIDs) > 0 {
 		plan.add("_REALIGN_BOARD_POSTING_COMPANIES_LOCAL", rehomeIDs, rehomeCompanies)
 	}
-	plan.add("_DISABLE_REMOVED_BOARDS_LOCAL", urls)
 	if err = executeRegistryPlan(ctx, tx, plan); err != nil {
-		return effects, err
+		return effects, disabled, err
 	}
+	sql, err = registrySQL("_DISABLE_REMOVED_BOARDS_LOCAL")
+	if err != nil {
+		return effects, disabled, err
+	}
+	result, err := tx.Exec(ctx, sql, urls)
+	if err != nil {
+		return effects, disabled, fmt.Errorf("registry statement _DISABLE_REMOVED_BOARDS_LOCAL: %w", err)
+	}
+	disabled = result.RowsAffected()
 	sql, err = registrySQL("_FETCH_DISABLED_BOARDS_FOR_REDIS_CLEANUP")
 	if err != nil {
-		return effects, err
+		return effects, disabled, err
 	}
 	rows, err = tx.Query(ctx, sql)
 	if err != nil {
-		return effects, err
+		return effects, disabled, err
 	}
 	for rows.Next() {
 		var id string
 		var domain *string
 		if err = rows.Scan(&id, &domain); err != nil {
 			rows.Close()
-			return effects, err
+			return effects, disabled, err
 		}
 		if domain != nil && *domain != "" {
 			effects.Orphans = append(effects.Orphans, []string{*domain, id})
@@ -209,7 +219,7 @@ func stageRegistryBoards(ctx context.Context, tx pgx.Tx, boards []registryBoard,
 	}
 	err = rows.Err()
 	rows.Close()
-	return effects, err
+	return effects, disabled, err
 }
 
 // jsonb returns object keys in PostgreSQL order. Preserve that order while
