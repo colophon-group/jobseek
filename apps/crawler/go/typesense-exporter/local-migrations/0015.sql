@@ -1,5 +1,3 @@
--- Running upgrade 0014 -> 0015
-
 ALTER TABLE job_board
     ADD COLUMN IF NOT EXISTS quarantined_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS last_quarantined_at TIMESTAMPTZ,
@@ -11,6 +9,8 @@ ALTER TABLE job_board
 CREATE INDEX IF NOT EXISTS idx_jb_quarantine_due
     ON job_board (next_check_at, id)
     WHERE is_enabled = true AND board_status = 'quarantined';;
+
+-- split-statement
 
 UPDATE job_board
 SET is_enabled = true,
@@ -30,5 +30,7 @@ SET is_enabled = true,
     updated_at = now()
 WHERE board_status = 'disabled'
   AND is_enabled = false;;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0015' WHERE alembic_version.version_num = '0014';

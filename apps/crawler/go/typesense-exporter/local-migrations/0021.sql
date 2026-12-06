@@ -1,5 +1,3 @@
--- Running upgrade 0020 -> 0021
-
 DO $jobseek$
 DECLARE
     nw_board_count integer;
@@ -105,5 +103,7 @@ WHERE posting.board_id = board.id
   AND board.board_slug = 'nw-careers'
   AND posting.source_url LIKE 'https://jobs.nw-groupe.com/jobs/%'
   AND posting.is_active = true;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0021' WHERE alembic_version.version_num = '0020';

@@ -1,5 +1,3 @@
--- Running upgrade 0041 -> 0042
-
 CREATE TABLE public.source_coverage_scope (
     board_id uuid PRIMARY KEY REFERENCES public.job_board(id) ON DELETE CASCADE,
     revision uuid NOT NULL DEFAULT gen_random_uuid(),
@@ -108,5 +106,7 @@ CREATE TRIGGER source_coverage_posting_first
 AFTER INSERT ON public.job_posting
 REFERENCING NEW TABLE AS inserted_postings
 FOR EACH STATEMENT EXECUTE FUNCTION public.jobseek_source_coverage_posting_first();;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0042' WHERE alembic_version.version_num = '0041';

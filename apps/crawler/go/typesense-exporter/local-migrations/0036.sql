@@ -1,5 +1,3 @@
--- Running upgrade 0035 -> 0036
-
 -- Durable ordinary ownership; projection loss never changes the DB owner.
 CREATE TABLE public.ordinary_worker_ownership_plan (
     plan_sha256 text PRIMARY KEY CHECK (plan_sha256 ~ '^[0-9a-f]{64}$'),
@@ -65,5 +63,7 @@ $$;
 CREATE TRIGGER ordinary_worker_ownership_transition
 BEFORE INSERT OR UPDATE OR DELETE ON public.ordinary_worker_ownership_plan
 FOR EACH ROW EXECUTE FUNCTION public.jobseek_ordinary_ownership_transition();;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0036' WHERE alembic_version.version_num = '0035';

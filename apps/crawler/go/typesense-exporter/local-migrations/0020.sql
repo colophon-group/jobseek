@@ -1,5 +1,3 @@
--- Running upgrade 0019 -> 0020
-
 WITH incident_posting (board_slug, source_url) AS (
     VALUES
         (
@@ -53,5 +51,7 @@ WHERE posting.board_id = board.id
   AND board.board_slug = incident.board_slug
   AND posting.source_url = incident.source_url
   AND posting.is_active = true;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0020' WHERE alembic_version.version_num = '0019';

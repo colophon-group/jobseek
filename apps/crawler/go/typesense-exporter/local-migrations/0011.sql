@@ -1,5 +1,3 @@
--- Running upgrade 0010 -> 0011
-
 UPDATE job_board
 SET is_enabled = true,
     board_status = 'suspect',
@@ -14,5 +12,7 @@ WHERE board_status = 'gone'
   AND last_error IS NULL
   AND last_non_empty_at IS NOT NULL
   AND empty_check_count >= 6;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0011' WHERE alembic_version.version_num = '0010';

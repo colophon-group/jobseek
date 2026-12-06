@@ -1,5 +1,3 @@
--- Running upgrade 0034 -> 0035
-
 -- Retained attempt authority for native ordinary monitor/detail transactions.
 -- Ready queues and routing epoch allocation remain the existing authorities.
 CREATE TABLE public.ordinary_worker_write_fence (
@@ -48,5 +46,7 @@ $$;
 CREATE TRIGGER ordinary_worker_current_routing_epoch
 BEFORE INSERT OR UPDATE ON public.ordinary_worker_write_fence
 FOR EACH ROW EXECUTE FUNCTION public.jobseek_ordinary_worker_enforce_epoch();;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0035' WHERE alembic_version.version_num = '0034';
