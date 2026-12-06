@@ -837,6 +837,29 @@ test("runtime taxonomies and contract derivation require crawler version gates",
   assert.match(workflow, /id: filter-combined[\s\S]*CRAWLER_RUNTIME_BOUNDARY/);
 });
 
+test("CSV sync host script changes select crawler CI and the installed image", () => {
+  const result = runClassifyPrPaths({
+    files: ["scripts/crawler-csv-sync-host.sh"],
+    baseRef: "main",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.outputs, /^code=true$/m);
+  assert.match(result.outputs, /^crawler_code=true$/m);
+  assert.match(
+    workflow,
+    /crawler_host_scripts:\n\s+- 'scripts\/crawler-csv-sync-host\.sh'/,
+  );
+  assert.match(
+    workflow,
+    /id: filter-combined[\s\S]*CRAWLER_HOST_SCRIPTS: \$\{\{ steps\.filter\.outputs\.crawler_host_scripts \}\}[\s\S]*"\$CRAWLER_HOST_SCRIPTS" == true \]\]; then\n\s+echo 'crawler_code=true'/,
+  );
+  const crawlerImageJob = jobBlock("crawler-image");
+  assert.match(
+    crawlerImageJob,
+    /name: Prove board-disable check callers against the installed image\n[\s\S]*?JOBSEEK_TEST_CRAWLER_IMAGE: jobseek-crawler-slim-ci:pr\n[\s\S]*?JOBSEEK_TEST_POSTGRES_CONTAINER: \$\{\{ job\.services\.postgres\.id \}\}\n\s+run: python3 apps\/crawler\/scripts\/verify-board-disable-check-image\.py/,
+  );
+});
+
 test("PR-context CI gates distinguish pull requests from dispatched PRs", () => {
   const changesJob = jobBlock("changes");
   const crawlerImageJob = jobBlock("crawler-image");

@@ -779,6 +779,12 @@ def _install_csv_host_docker(binary_dir: Path) -> None:
         "    for key in ('CRAWLER_IMAGE_REF', 'BROWSER_IMAGE_REF', 'SHIM_IMAGE_REF'):\n"
         "        if not (Path(__file__).parent / f'omit-{key}').exists(): print(values[key])\n"
         "elif args[:1] == ['run'] and '--check-board-disables' in args:\n"
+        "    mounts = [args[i + 1] for i, item in enumerate(args[:-1]) if item == '-v']\n"
+        "    data = [item for item in mounts if item.split(':')[1:] == ['/app/data', 'ro']]\n"
+        "    if len(data) != 1 or not Path(data[0].split(':')[0]).is_dir():\n"
+        "        print('installed crawler sync requires /app/data to be a separate '\n"
+        "              'read-only mount', file=sys.stderr)\n"
+        "        sys.exit(1)\n"
         "    check_log = os.environ.get('TEST_CSV_CHECK_ARGS_LOG')\n"
         "    order_log = os.environ.get('TEST_CSV_RUN_ORDER_LOG')\n"
         "    if check_log: Path(check_log).write_text('\\n'.join(args) + '\\n')\n"
@@ -1516,6 +1522,7 @@ def test_deploy_board_disable_check_precedes_arm_recovery_quiescence_and_migrati
     initialize = script.index("\ninitialize_ghcr_docker_config\n")
     headroom = script.index("\nensure_deploy_disk_headroom\n")
     pull = script.index('\ndocker pull --quiet "$CRAWLER_IMAGE_REF" >/dev/null\n')
+    prepare = script.index("\nprepare_forward_data_snapshot\n")
     check = script.index("\ncheck_forward_board_disables\n")
     snapshot = script.index("\nverify_active_deploy_snapshot\n")
     arm = script.index("\narm_deploy_rollback\n")
@@ -1529,6 +1536,7 @@ def test_deploy_board_disable_check_precedes_arm_recovery_quiescence_and_migrati
         initialize
         < headroom
         < pull
+        < prepare
         < check
         < snapshot
         < arm
@@ -1540,6 +1548,8 @@ def test_deploy_board_disable_check_precedes_arm_recovery_quiescence_and_migrati
         < forward_sync
     )
     assert script.count("\nensure_deploy_disk_headroom\n") == 1
+    assert script.count("\nprepare_forward_data_snapshot\n") == 1
+    assert script.count("\ncheck_forward_board_disables\n") == 1
 
 
 @pytest.mark.parametrize(
@@ -1563,7 +1573,7 @@ def test_deploy_board_disable_check_precedes_arm_recovery_quiescence_and_migrati
         ),
     ],
 )
-def test_deploy_board_disable_check_runs_new_image_with_baked_data(
+def test_deploy_board_disable_check_mounts_forward_data_snapshot_read_only(
     tmp_path: Path, allowance: str, expected_tail: list[str]
 ) -> None:
     script = DEPLOY_SH.read_text()
@@ -1579,9 +1589,12 @@ def test_deploy_board_disable_check_runs_new_image_with_baked_data(
         binary_dir / "docker",
         f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" >"{args_log}"\nexit "${{DOCKER_EXIT:-0}}"\n',
     )
+    snapshot = tmp_path / "forward" / "data"
+    snapshot.mkdir(parents=True)
     harness = "\n".join(
         (
             "set -euo pipefail",
+            'FORWARD_DATA_SNAPSHOT="$TEST_FORWARD_DATA_SNAPSHOT"',
             "OWNER=colophon-group",
             'CRAWLER_IMAGE_REF="ghcr.io/colophon-group/jobseek-crawler@sha256:' + "e" * 64 + '"',
             "MAINTENANCE_PROVENANCE_LABELS=(--label jobseek.maintenance.operation=crawler-deploy)",
@@ -1600,21 +1613,150 @@ def test_deploy_board_disable_check_runs_new_image_with_baked_data(
                 **os.environ,
                 "PATH": f"{binary_dir}:{os.environ['PATH']}",
                 "DOCKER_EXIT": docker_exit,
+                "TEST_FORWARD_DATA_SNAPSHOT": str(snapshot),
             },
         )
         assert result.returncode == int(docker_exit), result.stderr
     arguments = args_log.read_text().splitlines()
     assert arguments[:2] == ["run", "--rm"]
-    assert "-v" not in arguments
-    assert not any(item.endswith(":/app/data:ro") for item in arguments)
+    mounts = [arguments[i + 1] for i, item in enumerate(arguments) if item == "-v"]
+    assert mounts == [f"{snapshot}:/app/data:ro"]
     assert "LOCAL_DATABASE_URL" in arguments
     image = arguments.index("ghcr.io/colophon-group/jobseek-crawler@sha256:" + "e" * 64)
+    assert arguments.index("-v") < image
     assert arguments[image + 1 :] == [
         "go-typesense-exporter",
         "--sync-registry",
         "--check-board-disables",
         *expected_tail,
     ]
+
+    args_log.unlink()
+    for missing in ("", str(tmp_path / "absent")):
+        result = subprocess.run(
+            ["bash", "-c", harness],
+            check=False,
+            capture_output=True,
+            text=True,
+            env={
+                **os.environ,
+                "PATH": f"{binary_dir}:{os.environ['PATH']}",
+                "TEST_FORWARD_DATA_SNAPSHOT": missing,
+            },
+        )
+        assert result.returncode == 1
+        assert not args_log.exists()
+
+
+@pytest.mark.usefixtures("bind_native_deployment_fixture")
+def test_deploy_board_disable_refusal_removes_forward_data_snapshot_on_exit(
+    tmp_path: Path,
+) -> None:
+    script = DEPLOY_SH.read_text()
+    credential_support = script[
+        script.index("cleanup_ghcr_docker_config() {") : script.index("stop_maintenance_window() {")
+    ]
+    csv_helpers = script[
+        script.index("verify_exact_csv_tree() {") : script.index("\nread_exact_release_value() {")
+    ]
+    forward_helpers = script[
+        script.index("prepare_forward_data_snapshot() {") : script.index(
+            "\nsnapshot_active_deploy_specs() {"
+        )
+    ]
+    check = script[
+        script.index("check_forward_board_disables() {") : script.index(
+            "verify_compose_service_image() {"
+        )
+    ]
+    image_data = tmp_path / "image-data"
+    image_data.mkdir()
+    (image_data / "boards.csv").write_bytes(b"slug\na\n")
+    (image_data / "README.md").write_bytes(b"not data\n")
+    boards_digest = hashlib.sha256(b"slug\na\n").hexdigest()
+    manifest = f"{boards_digest}  boards.csv\n".encode()
+    deploy_dir = tmp_path / "deploy"
+    deploy_dir.mkdir()
+    run_log = tmp_path / "run.log"
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    _write_executable(
+        binaries / "docker",
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        'case "$1" in\n'
+        "  login) cat >/dev/null ;;\n"
+        "  create) printf 'candidate-container\\n' ;;\n"
+        '  cp) cp -R "$TEST_IMAGE_DATA/." "$3" ;;\n'
+        "  rm) : ;;\n"
+        "  run)\n"
+        '    for arg in "$@"; do\n'
+        '      case "$arg" in\n'
+        '        *:/app/data:ro) ls "${arg%%:*}" >"$TEST_RUN_LOG" ;;\n'
+        "      esac\n"
+        "    done\n"
+        "    exit 65 ;;\n"
+        "  *) exit 91 ;;\n"
+        "esac\n",
+    )
+    _write_executable(
+        binaries / "sha256sum",
+        "#!/usr/bin/env python3\n"
+        "import hashlib, pathlib, sys\n"
+        "path = pathlib.Path(sys.argv[-1])\n"
+        "if sys.argv[1:] == ['--strict', '--status', '-c', 'crawler-deploy-tools.sha256']:\n"
+        "    for line in path.read_text().splitlines():\n"
+        "        digest, name = line.split('  ')\n"
+        "        if hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest() != digest:\n"
+        "            sys.exit(1)\n"
+        "else:\n"
+        "    print(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path}')\n",
+    )
+    harness = "\n".join(
+        (
+            "set -Eeuo pipefail",
+            'DEPLOY_DIR="$TEST_DEPLOY_DIR"',
+            'GHCR_DOCKER_CONFIG=""',
+            'GHCR_PULL_USERNAME="github-actions[bot]"',
+            'GHCR_PULL_TOKEN="short-lived-token"',
+            'JOBSEEK_DEPLOY_REVISION="' + "a" * 40 + '"',
+            'CRAWLER_IMAGE_REF="ghcr.io/example/crawler@sha256:' + "1" * 64 + '"',
+            'JOBSEEK_DATA_CONTRACT_SHA256="$TEST_EXPECTED_CONTRACT"',
+            'FORWARD_DATA_STAGING_ROOT=""',
+            'FORWARD_DATA_SNAPSHOT=""',
+            'FORWARD_DATA_FILES_MANIFEST=""',
+            "OWNER=colophon-group",
+            'ALLOW_BOARD_DISABLES=""',
+            "MAINTENANCE_PROVENANCE_LABELS=(--label jobseek.maintenance.operation=crawler-deploy)",
+            credential_support,
+            csv_helpers,
+            forward_helpers,
+            check,
+            "initialize_ghcr_docker_config",
+            "prepare_forward_data_snapshot",
+            "check_forward_board_disables",
+            "echo unreachable",
+        )
+    )
+    result = subprocess.run(
+        ["bash", "-c", harness],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "PATH": f"{binaries}:{os.environ['PATH']}",
+            "TEST_DEPLOY_DIR": str(deploy_dir),
+            "TEST_IMAGE_DATA": str(image_data),
+            "TEST_EXPECTED_CONTRACT": hashlib.sha256(manifest).hexdigest(),
+            "TEST_RUN_LOG": str(run_log),
+        },
+    )
+    assert result.returncode == 65, result.stderr
+    assert "unreachable" not in result.stdout
+    assert run_log.read_text().splitlines() == ["boards.csv"]
+    assert list(deploy_dir.glob(".crawler-forward-data-*")) == []
+    assert list(deploy_dir.glob(".ghcr-docker-config.*")) == []
 
 
 def test_legacy_format1_bootstrap_rejects_any_unattested_override_without_mutation(

@@ -320,6 +320,9 @@ cleanup_ghcr_docker_config_on_exit() {
   if declare -F cleanup_claimant_credential_archive >/dev/null; then
     cleanup_claimant_credential_archive || cleanup_status=$?
   fi
+  if declare -F cleanup_forward_data_snapshot >/dev/null; then
+    cleanup_forward_data_snapshot || cleanup_status=$?
+  fi
   cleanup_ghcr_docker_config || cleanup_status=$?
   if ((exit_code == 0 && cleanup_status != 0)); then
     exit_code=$cleanup_status
@@ -2035,9 +2038,11 @@ ensure_deploy_disk_headroom() {
   echo "Deploy disk headroom OK: ${free_kb} KiB available" >&2
 }
 
-# Read-only preflight: the new image counts, against its baked /app/data, the
-# enabled boards its registry sync would disable. Exit status 65 is a refusal.
+# Read-only preflight: the new image counts, against the verified forward data
+# snapshot mounted read-only at /app/data, the enabled boards its registry sync
+# would disable. Exit status 65 is a refusal.
 check_forward_board_disables() {
+  [[ -n "$FORWARD_DATA_SNAPSHOT" && -d "$FORWARD_DATA_SNAPSHOT" ]] || return 1
   local -a command_args=(
     go-typesense-exporter --sync-registry --check-board-disables
     --refusal-dispatch "gh workflow run deploy-crawler-browser.yml -R ${OWNER}/jobseek --ref main"
@@ -2051,6 +2056,7 @@ check_forward_board_disables() {
     --network host \
     "${MAINTENANCE_PROVENANCE_LABELS[@]}" \
     --label com.docker.compose.service=deploy-board-disable-check \
+    -v "$FORWARD_DATA_SNAPSHOT:/app/data:ro" \
     "$CRAWLER_IMAGE_REF" \
     "${command_args[@]}"
 }
@@ -2170,6 +2176,7 @@ initialize_ghcr_docker_config
 # ── Refuse a mass board disable before anything is armed or stopped ──
 ensure_deploy_disk_headroom
 docker pull --quiet "$CRAWLER_IMAGE_REF" >/dev/null
+prepare_forward_data_snapshot
 check_forward_board_disables
 
 # Resolve and authenticate the exact pre-deploy release before any active
@@ -2297,7 +2304,6 @@ actual_runtime_backend="$(crawler_image_runtime_backend "$CRAWLER_IMAGE_REF")"
 }
 prepare_claimant_credential_generation
 finalize_claimant_credential_generation
-prepare_forward_data_snapshot
 
 docker compose up -d redis
 

@@ -47,7 +47,8 @@ is_crawler_code_path() {
       apps/crawler/data/seniority.csv | \
       apps/crawler/data/technologies.csv | \
       scripts/derive-crawler-runtime-contract.mjs | \
-      scripts/verify-crawler-release-bridge.py)
+      scripts/verify-crawler-release-bridge.py | \
+      scripts/crawler-csv-sync-host.sh)
       return 0
       ;;
   esac
