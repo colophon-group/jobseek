@@ -2592,15 +2592,25 @@ test("main branch ruleset requires CI and the crawler deployment gate", () => {
   }
 });
 
-test("crawler deploy gate runs trusted and path-aware on PR state changes", () => {
+test("crawler deploy gate runs trusted from main after every CI run", () => {
   assert.match(crawlerDeployGateWorkflow, /workflow_dispatch:/);
   assert.doesNotMatch(crawlerDeployGateWorkflow, /inputs\.pr/);
-  assert.match(crawlerDeployGateWorkflow, /pull_request_target:/);
+  assert.doesNotMatch(crawlerDeployGateWorkflow, /pull_request_target/);
+  assert.doesNotMatch(crawlerDeployGateWorkflow, /github\.event\.workflow_run/);
+  assert.doesNotMatch(crawlerDeployGateWorkflow, /github\.event\.pull_request/);
+  assert.doesNotMatch(crawlerDeployGateWorkflow, /github\.head_ref/);
+  assert.match(
+    crawlerDeployGateWorkflow,
+    /\n  workflow_run:\n    workflows: \["CI"\]\n    types: \[requested, completed\]\n/,
+  );
+  assert.match(crawlerDeployGateWorkflow, /github\.event_name == 'workflow_run'/);
   assert.match(crawlerDeployGateWorkflow, /issues:/);
-  assert.match(crawlerDeployGateWorkflow, /ready_for_review/);
-  assert.match(crawlerDeployGateWorkflow, /converted_to_draft/);
   assert.match(crawlerDeployGateWorkflow, /deployment-hold:crawler/);
   assert.match(crawlerDeployGateWorkflow, /permissions: \{\}/);
+  assert.match(
+    crawlerDeployGateWorkflow,
+    /if \[\[ "\$GITHUB_REF" != refs\/heads\/main \]\]; then[\s\S]*?exit 1\n[\s\S]*?- name: Check out the trusted workflow revision/,
+  );
   assert.match(
     crawlerDeployGateWorkflow,
     /ref: \$\{\{ github\.workflow_sha \}\}/,
@@ -2623,6 +2633,16 @@ test("crawler deploy gate runs trusted and path-aware on PR state changes", () =
   );
   assert.match(crawlerDeployGateScript, /\.previous_filename \/\/ empty/);
   assert.match(crawlerDeployGateScript, /deployment-hold:crawler/);
+});
+
+test("crawler deploy gate follows the CI workflow by its exact name", () => {
+  const ciName = workflow.match(/^name: (.+)$/m)?.[1];
+  const followed = crawlerDeployGateWorkflow.match(
+    /\n  workflow_run:\n    workflows: \[(.+)\]\n/,
+  )?.[1];
+  assert.ok(ciName, "ci.yml must declare a workflow name");
+  assert.ok(followed, "crawler deploy gate must follow a workflow_run list");
+  assert.deepEqual(JSON.parse(`[${followed}]`), [ciName]);
 });
 
 test("crawler deploy gate grants no authority or API access while draft", () => {

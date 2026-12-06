@@ -212,9 +212,10 @@ while IFS= read -r pr; do
   fi
 
   # A queued evaluator must not publish to a head that was replaced while it
-  # inspected holds and statuses. A later PR or trusted dispatch run will
-  # evaluate the new snapshot. Recheck holds again immediately before a new
-  # success; a hold may have opened while the status API was being read.
+  # inspected holds and statuses. The new head's CI run triggers a later
+  # sweep that evaluates the new snapshot. Recheck holds again immediately
+  # before a new success; a hold may have opened while the status API was
+  # being read.
   final_pr_json="$(read_gh pr view "$pr" --repo "$REPO" \
     --json state,isDraft,headRefOid)" || {
     echo "ERROR: could not refresh PR #$pr before status write" >&2
