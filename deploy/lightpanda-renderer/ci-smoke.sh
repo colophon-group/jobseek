@@ -37,6 +37,7 @@ EGRESS_NETWORK=jobseek-lightpanda-egress
 CONTAINER=jobseek-lightpanda-renderer
 PROTECTED=(deploy-murmur-1 deploy-cloudflared-1)
 CRAWLER_NAMESPACE=jobseek-lightpanda-crawler-peer
+PRUNE_FIXTURE_CONTAINER=jobseek-lightpanda-prune-fixture-user
 work=""
 stage=""
 root_stage=""
@@ -86,6 +87,7 @@ cleanup() {
       "$last_phase" "$exit_status" >&2 || :
   fi
   docker rm --force "$CONTAINER" >/dev/null 2>&1 || :
+  docker rm --force "$PRUNE_FIXTURE_CONTAINER" >/dev/null 2>&1 || :
   if (( host_bootstrapped )); then
     sudo systemctl disable --now jobseek-lightpanda-network.service >/dev/null 2>&1 || :
     delete_test_policy || exit 1
@@ -327,7 +329,7 @@ compose_python_version="$(python3 deploy/lightpanda-renderer/verify.py compose-v
 phase candidate-stage
 stage="$(sudo -u deploy mktemp -d '/tmp/jobseek-lightpanda-renderer.r999999a1.XXXXXX')"
 sudo -u deploy install -d -m 0700 "$stage/pki"
-for artifact in compose.yml inventory.json verify.py validate_pki.py lock.sh install-host.sh; do
+for artifact in compose.yml inventory.json verify.py validate_pki.py prune-images.py lock.sh install-host.sh; do
   sudo install -o deploy -g deploy -m 0600 \
     "deploy/lightpanda-renderer/$artifact" "$stage/$artifact"
 done
@@ -431,12 +433,55 @@ phase candidate-cleanup-during-compose-failure
 run_expected_failure during-compose 95 \
   "$SECOND_ID" "$SECOND_RELEASE" "$CANDIDATE_RELEASE"
 
+phase renderer-image-prune-fixtures
+# Distinct image IDs in the renderer repository, created oldest first. The
+# previous release records the current image, so the newest other one is kept.
+prune_fixture() {
+  local reference="$1" container_id
+  container_id="$(docker container create --entrypoint /bin/true "$IMAGE")"
+  docker commit --change "LABEL org.jobseek.lightpanda.prune-fixture=${reference##*:}" \
+    "$container_id" "$reference" >/dev/null
+  docker container rm "$container_id" >/dev/null
+  docker image inspect --format '{{.Id}}' "$reference"
+}
+current_image_id="$(docker image inspect --format '{{.Id}}' "$IMAGE")"
+prune_old_first="$(prune_fixture jobseek-lightpanda-renderer:prune-old-1)"
+prune_old_second="$(prune_fixture jobseek-lightpanda-renderer:prune-old-2)"
+prune_in_use="$(prune_fixture jobseek-lightpanda-renderer:prune-in-use)"
+docker container create --name "$PRUNE_FIXTURE_CONTAINER" --entrypoint /bin/true \
+  jobseek-lightpanda-renderer:prune-in-use >/dev/null
+prune_shared="$(prune_fixture jobseek-lightpanda-renderer:prune-shared)"
+docker image tag jobseek-lightpanda-renderer:prune-shared jobseek-lightpanda-prune-other:shared
+prune_other="$(prune_fixture jobseek-lightpanda-prune-other:only)"
+prune_newest="$(prune_fixture jobseek-lightpanda-renderer:prune-newest)"
+
 phase second-controlled-release-success
 write_stage_release "$SECOND_ID" "$SECOND_RELEASE"
 sudo -u deploy env CI=true GITHUB_ACTIONS=true \
   JOBSEEK_LIGHTPANDA_CI_FAILURE_MODE=success \
   bash "$stage/install-host.sh" \
-    "$stage" "$SOURCE_COMMIT" "$IMAGE" "$SECOND_ID"
+    "$stage" "$SOURCE_COMMIT" "$IMAGE" "$SECOND_ID" | tee "$work/second-release.log"
+
+phase renderer-image-prune-result
+for removed_id in "$prune_old_first" "$prune_old_second"; do
+  if docker image inspect "$removed_id" >/dev/null 2>&1; then
+    echo "renderer image prune kept an unused image" >&2
+    exit 1
+  fi
+  grep -q "^renderer image prune: removed $removed_id jobseek-lightpanda-renderer:prune-old-" \
+    "$work/second-release.log"
+done
+for kept_id in "$current_image_id" "$prune_newest" "$prune_in_use" "$prune_shared" "$prune_other"; do
+  docker image inspect "$kept_id" >/dev/null
+done
+grep -q "^renderer image prune: keeping previous image $prune_newest, the newest other" \
+  "$work/second-release.log"
+grep -q "^renderer image prune: build cache pruned: " "$work/second-release.log"
+grep -q "^renderer image prune: .* free on .* after cleanup, .* freed$" "$work/second-release.log"
+docker container rm "$PRUNE_FIXTURE_CONTAINER" >/dev/null
+docker image rm jobseek-lightpanda-renderer:prune-in-use jobseek-lightpanda-renderer:prune-shared \
+  jobseek-lightpanda-prune-other:shared jobseek-lightpanda-prune-other:only \
+  jobseek-lightpanda-renderer:prune-newest >/dev/null
 [[ "$(sudo -u deploy readlink -f "$ROOT/active")" == "$SECOND_RELEASE" ]]
 second_container_id="$(sudo -u deploy python3 "$SECOND_RELEASE/verify.py" running \
   "$SECOND_RELEASE/release.env")"

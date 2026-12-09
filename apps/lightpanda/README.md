@@ -31,6 +31,19 @@ rollout. Do not use a mutable tag, live rsync or an individual writer restart.
 The historical `dormant-controlled-egress` deployment label remains a compatibility
 identifier consumed by release verification; it does not describe rollout status.
 
+After a release is committed, the deploy runs
+[prune-images.py](../../deploy/lightpanda-renderer/prune-images.py) on the host. It
+keeps the running image and the previous release's image (from that release's
+`RENDERER_IMAGE_REF`, or the newest other renderer image when that record is missing
+or the image is absent), every image a container uses and every image that also has
+a non-renderer reference. It removes the other renderer images one at a time, oldest
+first, without force, then runs `docker builder prune --all --force`. Image removal
+has 240 s and the build cache prune 60 s; images left when time runs out are removed
+by the next deploy. Each removal, the reclaimed build cache and the free space before
+and after are logged with the prefix `renderer image prune:`. A cleanup failure is
+logged as a warning and never fails or rolls back the committed release. Volumes,
+containers and non-renderer images are not touched.
+
 ## Serving and isolation
 
 The [service contract](../crawler/contracts/v1/lightpanda-service.md) defines the

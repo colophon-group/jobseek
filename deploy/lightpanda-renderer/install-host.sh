@@ -63,7 +63,7 @@ if (( ! ci_rollback_smoke )); then
   [[ "$GHCR_PULL_USERNAME" =~ ^[A-Za-z0-9_-]+$ && -n "$GHCR_PULL_TOKEN" ]] || exit 2
 fi
 
-for relative in compose.yml inventory.json verify.py validate_pki.py lock.sh pins.env release.env pki/ca.pem pki/server.pem pki/server-key.pem pki/client.pem pki/proxies.json; do
+for relative in compose.yml inventory.json verify.py validate_pki.py prune-images.py lock.sh pins.env release.env pki/ca.pem pki/server.pem pki/server-key.pem pki/client.pem pki/proxies.json; do
   [[ -f "$STAGE/$relative" && ! -L "$STAGE/$relative" ]] || exit 2
   [[ "$(stat -c '%s' "$STAGE/$relative")" -le 131072 ]] || exit 2
 done
@@ -646,3 +646,12 @@ fi
 rollback_armed=0
 trap cleanup_auth EXIT
 echo "dormant renderer release committed: $RELEASE_ID"
+
+# The release is committed. Cleanup is bounded and never changes this status.
+prune_arguments=(--current-image "$IMAGE_REF")
+if [[ -n "$previous_generation" ]]; then
+  prune_arguments+=(--previous-release-env "$previous_generation/release.env")
+fi
+timeout --signal=TERM --kill-after=10s 330s \
+  python3 "$STAGE/prune-images.py" "${prune_arguments[@]}" ||
+  echo "warning: renderer image prune exited with status $?; the committed release is unaffected"
