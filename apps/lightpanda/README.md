@@ -33,16 +33,21 @@ identifier consumed by release verification; it does not describe rollout status
 
 After a release is committed, the deploy runs
 [prune-images.py](../../deploy/lightpanda-renderer/prune-images.py) on the host. It
-keeps the running image and the previous release's image (from that release's
-`RENDERER_IMAGE_REF`, or the newest other renderer image when that record is missing
-or the image is absent), every image a container uses and every image that also has
-a non-renderer reference. It removes the other renderer images one at a time, oldest
-first, without force, then runs `docker builder prune --all --force`. Image removal
-has 240 s and the build cache prune 60 s; images left when time runs out are removed
-by the next deploy. Each removal, the reclaimed build cache and the free space before
-and after are logged with the prefix `renderer image prune:`. A cleanup failure is
-logged as a warning and never fails or rolls back the committed release. Volumes,
-containers and non-renderer images are not touched.
+keeps the running image, every image a container uses, every image that also has a
+non-renderer reference, and the previous release's image, which is the image named by
+`RENDERER_IMAGE_REF` in that release's `release.env`. It keeps the newest other
+renderer image by creation time instead when there is no previous release, the
+`release.env` is missing or unreadable, it has no `RENDERER_IMAGE_REF`, the reference
+is in another repository, names the current image, or the image is not on the host.
+It removes the other renderer images one at a time, oldest first, without force,
+then runs `docker builder prune --all --force`. Image removal has 240 s and the build
+cache prune 60 s; images left when time runs out are removed by the next deploy.
+Each log line has the prefix `renderer image prune:`. It logs each removal and the
+total with Docker's image size, which includes layers shared with kept images, the
+reclaimed build cache, and the free space before and after, which is the space
+actually freed. A cleanup failure is logged as a warning and never fails or rolls
+back the committed release. Volumes, containers and non-renderer images are not
+touched.
 
 ## Serving and isolation
 

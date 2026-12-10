@@ -23,7 +23,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 RENDERER_REPOSITORIES = frozenset(
@@ -40,6 +40,8 @@ CREATED_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[
 RELEASE_ENV_MAX_BYTES = 64 * 1024
 MESSAGE_MAX_CHARS = 200
 PREFIX = "renderer image prune:"
+# Renderer hosts may run the system Python 3.10.
+UTC = timezone.utc  # noqa: UP017
 
 
 class PruneError(RuntimeError):
@@ -292,9 +294,10 @@ def prune_images(docker: Docker, current_ref: str, previous_release_env: Path | 
         removed_bytes += image.size
         log(
             f"removed {image.image_id} {image.references[0]} "
-            f"created {image.created:%Y-%m-%dT%H:%M:%SZ} size {human_bytes(image.size)}"
+            f"created {image.created:%Y-%m-%dT%H:%M:%SZ}, "
+            f"image size incl. shared layers {human_bytes(image.size)}"
         )
-    log(f"removed {removed} images, {human_bytes(removed_bytes)} image size")
+    log(f"removed {removed} images, {human_bytes(removed_bytes)} image size incl. shared layers")
 
 
 def prune_build_cache(docker: Docker) -> None:

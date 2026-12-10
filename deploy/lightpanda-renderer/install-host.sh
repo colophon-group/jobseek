@@ -654,4 +654,4 @@ if [[ -n "$previous_generation" ]]; then
 fi
 timeout --signal=TERM --kill-after=10s 330s \
   python3 "$STAGE/prune-images.py" "${prune_arguments[@]}" ||
-  echo "warning: renderer image prune exited with status $?; the committed release is unaffected"
+  echo "renderer image prune: warning: exited with status $?; the committed release is unaffected"

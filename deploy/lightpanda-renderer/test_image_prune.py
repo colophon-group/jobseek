@@ -215,15 +215,37 @@ def test_keeps_current_and_recorded_previous_and_removes_the_rest_oldest_first(
     assert "renderer image prune: 3 of 5 renderer images are unused and will be removed" in lines
     assert (
         f"renderer image prune: removed {image_id(2)} {digest_ref(2)} "
-        "created 2026-11-01T10:00:00Z size 400.0 MiB"
+        "created 2026-11-01T10:00:00Z, image size incl. shared layers 400.0 MiB"
     ) in lines
-    assert "renderer image prune: removed 3 images, 1.2 GiB image size" in lines
+    assert "renderer image prune: removed 3 images, 1.2 GiB image size incl. shared layers" in lines
     assert "renderer image prune: build cache pruned: Total: 7.61GB" in lines
     assert lines[0].endswith(f"free on {docker.root} before cleanup")
     assert lines[-1].startswith("renderer image prune: ")
     assert f"free on {docker.root} after cleanup, " in lines[-1]
     assert lines[-1].endswith(" freed")
     assert not any("warning" in line for line in lines)
+
+
+def test_digest_only_images_keep_the_digest_recorded_previous_release(
+    docker: FakeDocker, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # node-04 shape: images pulled by digest carry no tag at all.
+    docker.state["images"] = [renderer_image(n, day) for n, day in ((1, 1), (2, 2), (3, 3), (4, 4))]
+    docker.state["images"][1]["digests"].append(f"{RENDERER}@sha256:{'e' * 64}")
+    docker.write()
+    assert all(image["tags"] == [] for image in docker.state["images"])
+    previous = release_env(tmp_path, digest_ref(2))
+    lines = run(["--current-image", digest_ref(4), "--previous-release-env", str(previous)], capsys)
+    assert docker.remaining() == {image_id(2), image_id(4)}
+    assert docker.removed() == [image_id(1), image_id(3)]
+    assert (
+        f"renderer image prune: keeping previous image {image_id(2)} "
+        "recorded by the previous release"
+    ) in lines
+    assert any(
+        line.startswith(f"renderer image prune: removed {image_id(1)} {digest_ref(1)} created ")
+        for line in lines
+    )
 
 
 @pytest.mark.parametrize(
@@ -338,7 +360,9 @@ def test_removal_failure_is_logged_and_not_fatal(
         and "conflict" in line
         for line in lines
     )
-    assert "renderer image prune: removed 2 images, 800.0 MiB image size" in lines
+    assert (
+        "renderer image prune: removed 2 images, 800.0 MiB image size incl. shared layers" in lines
+    )
     assert docker.builder_pruned()
 
 
@@ -411,7 +435,7 @@ def test_image_budget_bounds_removal_and_leaves_the_rest(
         "renderer image prune: warning: time budget exhausted; 3 images are left for the "
         "next deploy"
     ) in lines
-    assert "renderer image prune: removed 0 images, 0 B image size" in lines
+    assert "renderer image prune: removed 0 images, 0 B image size incl. shared layers" in lines
     assert docker.builder_pruned()
     assert "renderer image prune: build cache pruned: Total: 7.61GB" in lines
 
@@ -447,7 +471,7 @@ def test_installer_prunes_only_after_commit_and_never_fails_on_it() -> None:
     assert install.rindex("rollback_armed=") == disarm
     after = install[call:]
     assert after.startswith('python3 "$STAGE/prune-images.py" "${prune_arguments[@]}" ||\n')
-    assert after.splitlines()[1].strip().startswith('echo "warning: renderer image prune')
+    assert after.splitlines()[1].strip().startswith('echo "renderer image prune: warning: ')
     assert len(after.splitlines()) == 2
     assert '--previous-release-env "$previous_generation/release.env"' in install
     assert '--current-image "$IMAGE_REF"' in install
