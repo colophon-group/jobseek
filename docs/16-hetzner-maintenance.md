@@ -58,6 +58,57 @@ existing containment path. The service waits at most 30 seconds for strict
 1-GiB/zero-swap attestation before opening its listener. An old active-container
 repair receipt does not qualify a replacement container.
 
+## Renderer host-policy change sequence
+
+The renderer deploy is gated on a phase-A receipt that binds the host
+components on `main`: the SHA-256 of
+`deploy/lightpanda-renderer/network-policy.py`, `inventory.json` and
+`jobseek-lightpanda-network.service`. A merge that changes any of these three
+files makes the receipt on `nbg1-node-04` stale, and every later
+[renderer deploy](../.github/workflows/deploy-lightpanda-renderer.yml) fails in
+`install-host.sh` with:
+
+```
+renderer deployment verification failed: phase-A receipt is stale or invalid
+```
+
+That error means the host has not yet installed and accepted the components on
+`main`; the renderer that is already running is unaffected. The same error also
+follows from a protected container (`deploy-murmur-1`, `deploy-cloudflared-1`)
+that changed since the receipt, a unit that is not active, enabled and
+`Result=success`, or an installed policy that does not attest to `main`'s
+digests. The renderer is restored by running the three steps below, in order,
+each dispatched from `main` after the previous run succeeded. Plan them with
+the merge that changes the host components. A failed step stops the sequence:
+collect the run log and host state before any further dispatch. The renderer
+is down from step 1 until step 3 starts it, about five minutes back to back.
+
+Before step 1, no run in the `deploy-murmur-shim` concurrency group (renderer
+deploy, host acceptance, host bootstrap) is active or queued.
+
+1. **Bootstrap.**
+   [`bootstrap-lightpanda-renderer-host.yml`](../.github/workflows/bootstrap-lightpanda-renderer-host.yml)
+   with `action=bootstrap`. It authenticates and removes the existing renderer
+   container, installs the policy, inventory, unit, sudoers and tmpfiles from
+   `main`, and restarts `jobseek-lightpanda-network.service`. A running renderer
+   is authenticated with the staged verifier's `running --allow-active` check,
+   so a renderer that is serving a render is accepted. The active release
+   pointer stays as cold provenance. Afterwards `docker ps -a` lists only
+   `deploy-murmur-1` and `deploy-cloudflared-1`, the unit is active, enabled and
+   `Result=success`, and both renderer networks have no endpoints.
+2. **Phase A.**
+   [`accept-lightpanda-renderer-host.yml`](../.github/workflows/accept-lightpanda-renderer-host.yml)
+   with `phase=host-policy-reboot` and empty renderer inputs. It requires the
+   empty host and the installed components to match `main`, reboots the host,
+   and writes `/var/lib/jobseek-lightpanda-acceptance/phase-a.json` with
+   `status` `accepted`, the new boot ID and `main`'s component digests.
+3. **Renderer deploy.**
+   [`deploy-lightpanda-renderer.yml`](../.github/workflows/deploy-lightpanda-renderer.yml),
+   one run. It accepts the fresh receipt and starts the renderer. Afterwards
+   the container runs on the new image with restart count 0, the unit is
+   active, and the log contains `dormant renderer release committed` and the
+   `renderer image prune:` lines.
+
 ## Provider Lifecycle Baseline
 
 [`manage-hetzner-fleet.py`](../scripts/manage-hetzner-fleet.py) is the

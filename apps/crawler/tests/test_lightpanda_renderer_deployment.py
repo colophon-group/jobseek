@@ -907,7 +907,6 @@ def test_bootstrap_is_monotonic_and_never_manages_protected_containers() -> None
     assert 'install -d -o root -g root -m 0755 "$LOCAL_LIBEXEC"' in bootstrap
     assert "root:root:755" in bootstrap
     assert bootstrap.index("flock -w 900 9") < bootstrap.index("flock -w 300 8")
-    assert '"$previous_generation/verify.py" running' in bootstrap
     assert '"$STAGE/verify.py" owned-predecessor' in bootstrap
     assert 'runuser -u deploy -- python3 "$STAGE/verify.py" owned-predecessor' not in bootstrap
     assert 'python3 "$STAGE/verify.py" owned-predecessor' in bootstrap
@@ -926,6 +925,34 @@ def test_bootstrap_is_monotonic_and_never_manages_protected_containers() -> None
     assert " verify-running-ready" in sudoers
     assert " verify-attested" in sudoers
     assert " quarantine" in sudoers
+
+
+def test_bootstrap_accepts_a_running_predecessor_that_is_serving_a_render() -> None:
+    bootstrap = (DEPLOY / "bootstrap-host.sh").read_text(encoding="utf-8")
+    serving = bootstrap.index(
+        '"$previous_running" == true && "$previous_mode" == dormant-controlled-egress'
+    )
+    legacy = bootstrap.index(
+        '"$previous_running" == true && "$previous_mode" == dormant-no-egress', serving
+    )
+    stopped = bootstrap.index('"$previous_running" == false', legacy)
+    stop = bootstrap.index('docker stop --time 30 "$previous_id"', stopped)
+    serving_branch = bootstrap[serving:legacy]
+    legacy_branch = bootstrap[legacy:stopped]
+    assert (
+        'python3 "$STAGE/verify.py" running \\\n'
+        '      "$previous_generation/release.env" --expected-id "$previous_id" --allow-active'
+    ) in serving_branch
+    assert "runuser" not in serving_branch
+    assert '"$previous_generation/verify.py"' not in serving_branch
+    assert (
+        'runuser -u deploy -- python3 "$previous_generation/verify.py" running \\\n'
+        '      "$previous_generation/release.env" --expected-id "$previous_id" >/dev/null'
+    ) in legacy_branch
+    assert "--allow-active" not in legacy_branch
+    assert stopped < stop
+    # Any other running mode falls through to the final `exit 1` before the stop.
+    assert "  else\n    exit 1\n  fi\n  stop_status=0" in bootstrap
 
 
 def test_boot_lock_is_recreated_exactly_and_bootstrap_handoff_has_no_self_deadlock() -> None:

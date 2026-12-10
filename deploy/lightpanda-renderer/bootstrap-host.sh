@@ -171,7 +171,15 @@ if docker container inspect "$CONTAINER" >/dev/null 2>&1; then
   previous_id="$(docker container inspect --format '{{.Id}}' "$CONTAINER")"
   [[ "$previous_id" =~ ^[0-9a-f]{64}$ ]] || exit 1
   previous_running="$(docker container inspect --format '{{json .State.Running}}' "$previous_id")"
-  if [[ "$previous_running" == true ]]; then
+  previous_mode="$(docker container inspect --format '{{index .Config.Labels "org.jobseek.lightpanda.mode"}}' "$previous_id")"
+  if [[ "$previous_running" == true && "$previous_mode" == dormant-controlled-egress ]]; then
+    # A serving renderer may be mid-render. The staged verifier, run as root
+    # like the owned-predecessor check below, accepts its bounded render
+    # children; an idle-only check would fail and containment would stop it.
+    python3 "$STAGE/verify.py" running \
+      "$previous_generation/release.env" --expected-id "$previous_id" --allow-active >/dev/null
+  elif [[ "$previous_running" == true && "$previous_mode" == dormant-no-egress ]]; then
+    # The internal-only legacy renderer is authenticated by its own verifier.
     runuser -u deploy -- python3 "$previous_generation/verify.py" running \
       "$previous_generation/release.env" --expected-id "$previous_id" >/dev/null
   elif [[ "$previous_running" == false ]]; then
