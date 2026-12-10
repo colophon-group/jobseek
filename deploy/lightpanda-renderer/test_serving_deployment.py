@@ -145,6 +145,33 @@ def test_active_renderer_rejects_excess_children(monkeypatch):
         verify.verify_serving_process_boundary(COMMAND)
 
 
+def test_bootstrap_accepts_a_running_predecessor_that_is_serving_a_render():
+    bootstrap = Path(__file__).with_name("bootstrap-host.sh").read_text()
+    serving = bootstrap.index(
+        '"$previous_running" == true && "$previous_mode" == dormant-controlled-egress'
+    )
+    legacy = bootstrap.index(
+        '"$previous_running" == true && "$previous_mode" == dormant-no-egress', serving
+    )
+    stopped = bootstrap.index('"$previous_running" == false', legacy)
+    serving_branch = bootstrap[serving:legacy]
+    legacy_branch = bootstrap[legacy:stopped]
+    assert (
+        'python3 "$STAGE/verify.py" running \\\n'
+        '      "$previous_generation/release.env" --expected-id "$previous_id" --allow-active'
+    ) in serving_branch
+    assert "runuser" not in serving_branch
+    assert '"$previous_generation/verify.py"' not in serving_branch
+    assert (
+        'runuser -u deploy -- python3 "$previous_generation/verify.py" running \\\n'
+        '      "$previous_generation/release.env" --expected-id "$previous_id" >/dev/null'
+    ) in legacy_branch
+    assert "--allow-active" not in legacy_branch
+    # Any other running mode exits before the predecessor is stopped.
+    assert stopped < bootstrap.index("  else\n    exit 1\n  fi\n  stop_status=0", stopped)
+    assert stopped < bootstrap.index('docker stop --time 30 "$previous_id"', stopped)
+
+
 @pytest.mark.parametrize("proxy", [False, True])
 def test_child_arguments_match_direct_and_pinned_proxy_launches(proxy):
     args = child_arguments(proxy=proxy)
