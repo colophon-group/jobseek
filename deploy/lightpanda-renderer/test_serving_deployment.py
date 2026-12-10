@@ -147,6 +147,10 @@ def test_active_renderer_rejects_excess_children(monkeypatch):
 
 def test_bootstrap_accepts_a_running_predecessor_that_is_serving_a_render():
     bootstrap = Path(__file__).with_name("bootstrap-host.sh").read_text()
+    mode = bootstrap.index(
+        'previous_mode="$(docker container inspect --format '
+        '\'{{index .Config.Labels "org.jobseek.lightpanda.mode"}}\' "$previous_id")"'
+    )
     serving = bootstrap.index(
         '"$previous_running" == true && "$previous_mode" == dormant-controlled-egress'
     )
@@ -154,6 +158,7 @@ def test_bootstrap_accepts_a_running_predecessor_that_is_serving_a_render():
         '"$previous_running" == true && "$previous_mode" == dormant-no-egress', serving
     )
     stopped = bootstrap.index('"$previous_running" == false', legacy)
+    assert bootstrap.index('previous_id="$(docker container inspect') < mode < serving
     serving_branch = bootstrap[serving:legacy]
     legacy_branch = bootstrap[legacy:stopped]
     assert (

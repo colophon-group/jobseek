@@ -63,12 +63,27 @@ files makes the receipt on `nbg1-node-04` stale, and every later
 renderer deployment verification failed: phase-A receipt is stale or invalid
 ```
 
-That error means the host has not yet installed and accepted the components on
-`main`; the renderer that is already running is unaffected. The same error also
-follows from a protected container (`deploy-murmur-1`, `deploy-cloudflared-1`)
-that changed since the receipt, a unit that is not active, enabled and
-`Result=success`, or an installed policy that does not attest to `main`'s
-digests. The renderer is restored by running the three steps below, in order,
+That error means the receipt does not match `main` or the host. The usual
+cause is that the receipt's components differ from `main`'s, because the host
+has not yet installed and accepted them. The same error also follows from:
+
+- an installed unit whose hash differs from `main`'s;
+- a protected container (`deploy-murmur-1`, `deploy-cloudflared-1`) that changed
+  since the receipt;
+- a unit that is active but whose `Result` is not `success`;
+- a receipt whose `status` is not `accepted`, or whose boot IDs are malformed or
+  equal.
+
+In each of these cases the deploy stops before it touches the renderer, so the
+running renderer is unaffected. Other failures give other errors:
+
+- If the installed policy fails attestation, the error is a failed
+  `sudo -n … verify-attested` command, and the policy quarantines the running
+  renderer.
+- If the unit is inactive or disabled, the error is a failed `systemctl`
+  command.
+
+The renderer is restored by running the three steps below, in order,
 each dispatched from `main` after the previous run succeeded. Plan them with
 the merge that changes the host components. A failed step stops the sequence:
 collect the run log and host state before any further dispatch. The renderer
