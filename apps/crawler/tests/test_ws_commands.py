@@ -5605,6 +5605,62 @@ class TestSubmitIdempotency:
         # Should detect stale config and restart
         assert "config changed" in result.output
 
+    @pytest.mark.parametrize("failed_step", ["csv_written", "pushed"])
+    def test_stale_submit_failure_does_not_restore_old_checkpoints(
+        self, tmp_path, monkeypatch, failed_step
+    ):
+        from src.workspace.commands.lifecycle import SUBMIT_STEPS
+
+        ws_obj, _ = _setup_submittable_workspace(tmp_path, monkeypatch)
+        step_keys = [key for key, _, _ in SUBMIT_STEPS]
+        ws_obj.submit_state = {
+            "_active_configs": {"careers": "sitemap"},
+            **dict.fromkeys(step_keys, True),
+            "publish_oid": "b" * 40,
+            "publish_expected_remote_oid": "c" * 40,
+            "publish_attempted": True,
+        }
+        save_workspace(ws_obj)
+        attempts = []
+
+        def fail_publication(key, *_args):
+            attempts.append(key)
+            if key == failed_step:
+                raise WorkspaceError("publication not observed")
+
+        runner = CliRunner()
+        with (
+            patch("src.workspace.commands.lifecycle.is_local_mode", return_value=True),
+            patch("src.workspace.commands.crawl.run_quality_gates", return_value=([], [])),
+            patch(
+                "src.workspace.commands.lifecycle._execute_submit_step",
+                side_effect=fail_publication,
+            ),
+        ):
+            first = runner.invoke(ws, ["submit", "test"])
+
+        assert first.exit_code == 1
+        assert attempts == step_keys[: step_keys.index(failed_step) + 1]
+        persisted = load_workspace("test").submit_state
+        for key in step_keys[step_keys.index(failed_step) :]:
+            assert key not in persisted
+        assert "publish_oid" not in persisted
+        assert "publish_expected_remote_oid" not in persisted
+        assert "publish_attempted" not in persisted
+
+        with (
+            patch("src.workspace.commands.lifecycle.is_local_mode", return_value=True),
+            patch("src.workspace.commands.crawl.run_quality_gates", return_value=([], [])),
+            patch("src.workspace.commands.lifecycle._execute_submit_step") as execute,
+        ):
+            retry = runner.invoke(ws, ["submit", "test"])
+
+        assert retry.exit_code == 0, retry.output
+        assert [call.args[0] for call in execute.call_args_list] == step_keys[
+            step_keys.index(failed_step) :
+        ]
+        assert all(load_workspace("test").submit_state[key] for key in step_keys)
+
     def test_stale_submit_rewrites_changed_scraper_config(self, tmp_path, monkeypatch):
         ws_obj, board = _setup_submittable_workspace(tmp_path, monkeypatch)
         from src.csvtool import board_add

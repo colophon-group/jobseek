@@ -3137,6 +3137,10 @@ def submit(slug: str | None, summary: str | None, force: bool):
     if prev_configs and prev_configs != current_configs:
         out.warn("submit", "Board config changed since last submit — restarting")
         ws.submit_state = {}
+        # Persist the empty journal before adding the new snapshot: a nonempty
+        # overlay deep-merges and would restore the previous completion flags
+        # and publication OIDs if a later step failed.
+        save_workspace(ws)
 
     ws.submit_state["_active_configs"] = current_configs
 
