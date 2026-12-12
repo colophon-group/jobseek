@@ -1492,6 +1492,8 @@ capital-group,capital-group-careers,https://capgroup.wd1.myworkdayjobs.com/capit
 capital-on-tap,capital-on-tap-greenhouse,https://job-boards.greenhouse.io/capitalontap,greenhouse,"{""token"": ""capitalontap""}",skip,
 capital-one,capital-one-workday,https://capitalone.wd12.myworkdayjobs.com/Capital_One,workday,"{""company"": ""capitalone"", ""wd_instance"": ""wd12"", ""site"": ""Capital_One""}",workday,
 capital-technology-group,capital-technology-group-greenhouse,https://job-boards.greenhouse.io/capitaltg,greenhouse,"{""token"": ""capitaltg""}",skip,
+capitaland,capitaland-careers,https://capitaland.wd3.myworkdayjobs.com/CapitaLandGroup,workday,"{""company"": ""capitaland"", ""wd_instance"": ""wd3"", ""site"": ""CapitaLandGroup""}",workday,
+capitaland,capitaland-careers-cn,https://capitaland.zhiye.com/,beisen,,skip,
 capstone,capstone-greenhouse,https://job-boards.greenhouse.io/capstonedc,greenhouse,"{""token"": ""capstonedc""}",skip,
 capsule,capsule-ashby,https://jobs.ashbyhq.com/capsule,ashby,"{""token"": ""capsule""}",skip,
 caran-dache,caran-dache-careers-ch,https://www.carandache.com/ch/fr/carrieres.cfm,dom,"{""render"": false, ""url_filter"": ""jobup\\.ch""}",json-ld,
