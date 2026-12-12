@@ -6439,6 +6439,8 @@ render,render-ashby,https://jobs.ashbyhq.com/render,ashby,"{""token"": ""render"
 renesas-electronics,renesas-electronics-careers,https://careers.smartrecruiters.com/renesaselectronics,smartrecruiters,,smartrecruiters,
 rent-the-runway,rent-the-runway-greenhouse,https://job-boards.greenhouse.io/renttherunway,greenhouse,"{""token"": ""renttherunway""}",skip,
 rentokil-initial,rentokil-initial-global,https://careers.rentokil-initial.com/jobs,sitemap,"{""sitemap_url"": ""https://careers.rentokil-initial.com/sitemap.xml"", ""url_filter"": ""/job/""}",json-ld,
+reolink,reolink-careers-china,https://hr.reolink.com.cn/social-recruitment/reo/136005,mokahr,"{""org_id"": ""reo"", ""site_id"": 136005, ""locale"": ""zh-CN"", ""partitions"": [{""board_url"": ""https://hr.reolink.com.cn/campus-recruitment/reo/136006"", ""site_id"": 136006}]}",mokahr,"{""locale"": ""zh-CN"", ""enrich"": [""description"", ""locations""]}"
+reolink,reolink-careers-greenhouse,https://job-boards.greenhouse.io/reolink,greenhouse,"{""token"": ""reolink""}",skip,
 reorbit,reorbit-teamtailor,https://careers.reorbit.space/jobs,rss,"{""preset"": ""teamtailor"", ""feed_url"": ""https://careers.reorbit.space/jobs.rss""}",skip,
 replit,replit-ashby,https://jobs.ashbyhq.com/replit,ashby,"{""token"": ""replit""}",skip,
 replo,replo-ashby,https://jobs.ashbyhq.com/replo,ashby,"{""token"": ""replo""}",skip,
