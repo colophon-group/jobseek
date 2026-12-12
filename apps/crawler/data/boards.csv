@@ -7606,6 +7606,8 @@ the-durst-organization,the-durst-organization-greenhouse,https://job-boards.gree
 the-economist-group,the-economist-group-greenhouse,https://job-boards.greenhouse.io/theeconomistgroup,greenhouse,"{""token"": ""theeconomistgroup""}",skip,
 the-exploration-company,the-exploration-company-global,https://jobs.ashbyhq.com/the-exploration-company,ashby,"{""token"": ""the-exploration-company""}",skip,
 the-farmer-s-dog,the-farmer-s-dog-greenhouse,https://job-boards.greenhouse.io/thefarmersdog,greenhouse,"{""token"": ""thefarmersdog""}",skip,
+the-first-group-hospitality,the-first-group-hospitality-careers,https://careers-tfghospitality.icims.com/jobs/search,icims,,json-ld,
+the-first-group-hospitality,the-first-group-hospitality-first-collection,https://thefirstcollection-thefirstgroup.icims.com/jobs/search?in_iframe=1,icims,"{""host"": ""thefirstcollection-thefirstgroup.icims.com"", ""dedupe_job_ids_from_hosts"": [""careers-tfghospitality.icims.com""]}",json-ld,
 the-flex,the-flex-ashby,https://jobs.ashbyhq.com/the-flex,ashby,"{""token"": ""the-flex""}",skip,
 the-florida-panthers,the-florida-panthers-greenhouse,https://job-boards.greenhouse.io/thefloridapanthers,greenhouse,"{""token"": ""thefloridapanthers""}",skip,
 the-fork,the-fork-greenhouse,https://job-boards.greenhouse.io/thefork,greenhouse,"{""token"": ""thefork""}",skip,
