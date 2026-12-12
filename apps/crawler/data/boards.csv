@@ -6992,6 +6992,8 @@ skyflow,skyflow-ashby,https://jobs.ashbyhq.com/skyflow,ashby,"{""token"": ""skyf
 skyguide,skyguide-careers,https://jobs.skyguide.ch/,rss,"{""preset"": ""successfactors"", ""feed_url"": ""https://jobs.skyguide.ch/googlefeed.xml""}",skip,
 skylight,skylight-greenhouse,https://job-boards.greenhouse.io/skylighthq,greenhouse,"{""token"": ""skylighthq""}",skip,
 skylo-technologies,skylo-technologies-greenhouse,https://job-boards.greenhouse.io/skylotechnologies,greenhouse,"{""token"": ""skylotechnologies""}",skip,
+skynrg,skynrg-careers,https://jobs.ashbyhq.com/skynrg,ashby,"{""token"": ""skynrg""}",skip,
+skynrg,skynrg-careers-dsl-01,https://jobs.ashbyhq.com/werkenbij-DSL-01,ashby,"{""token"": ""werkenbij-DSL-01""}",skip,
 skyports,skyports-drone-services,https://ats.rippling.com/en-GB/skyportsdeliveries-limited/jobs,rippling,"{""slug"": ""skyportsdeliveries-limited""}",rippling,
 skyral,skyral-careers,https://jobs.lever.co/skyralio,lever,"{""token"": ""skyralio""}",skip,
 skyscanner,skyscanner-greenhouse,https://job-boards.greenhouse.io/skyscanner,greenhouse,"{""token"": ""skyscanner""}",skip,
