@@ -2140,6 +2140,7 @@ d2x,d2x-bamboohr,https://d2x.bamboohr.com/careers,api_sniffer,"{""api_url"": ""h
 d3,d3-greenhouse,https://job-boards.greenhouse.io/d3,greenhouse,"{""token"": ""d3""}",skip,
 daedalean,daedalean-careers,https://jobs.lever.co/daedalean,lever,"{""token"": ""daedalean""}",skip,
 dagster-labs,dagster-labs-greenhouse,https://job-boards.greenhouse.io/dagsterlabs,greenhouse,"{""token"": ""dagsterlabs""}",skip,
+daher,daher-global,https://daher.wd3.myworkdayjobs.com/Daher,workday,"{""company"": ""daher"", ""wd_instance"": ""wd3"", ""site"": ""Daher"", ""all_sites"": false}",workday,
 daiichi-sankyo,daiichi-sankyo-australia,https://employmenthero.com/jobs/organisations/daiichi-sankyo-australia/,dom,"{""url_filter"": ""/jobs/position/daiichi-sankyo-australia-""}",json-ld,
 daiichi-sankyo,daiichi-sankyo-brazil,https://dsbr.gupy.io/,gupy,"{""tenant"": ""dsbr""}",json-ld,
 daiichi-sankyo,daiichi-sankyo-china,https://daiichisankyo.cnstaff.com/recruit,cnstaff,,skip,
