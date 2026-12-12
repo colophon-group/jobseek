@@ -2633,6 +2633,7 @@ encube,encube-careers,https://www.getencube.com/we-are-encube,dom,"{""render"": 
 endava,endava-careers,https://careers.smartrecruiters.com/endava,smartrecruiters,"{""token"": ""endava""}",smartrecruiters,
 endeavor-health,endeavor-health-careers,https://nshs.wd1.myworkdayjobs.com/ns-eeh,workday,,workday,
 endor-labs,endor-labs-greenhouse,https://job-boards.greenhouse.io/endorlabs,greenhouse,"{""token"": ""endorlabs""}",skip,
+endowus,endowus-careers,https://endowus.careers-page.com/,dom,"{""link_selector"": ""#job-list article.job-card a.job-title-link"", ""url_filter"": ""^https://endowus\\.careers-page\\.com/jobs/[0-9a-f-]{36}/?$"", ""pagination"": {""param_name"": ""page"", ""max_pages"": 10}}",json-ld,
 endress-hauser,endress-hauser-careers,https://careers.endress.com/,rss,"{""preset"": ""successfactors"", ""feed_url"": ""https://careers.endress.com/googlefeed.xml""}",skip,
 endress-hauser,endress-hauser-careers-ehs,https://jobs.endress-ehs.com/,rss,"{""preset"": ""successfactors"", ""feed_url"": ""https://jobs.endress-ehs.com/googlefeed.xml""}",skip,
 endress-hauser,endress-hauser-codewrights,https://www.codewrights.de/de/arbeitgeber,dom,"{""render"": true, ""wait"": ""networkidle"", ""url_filter"": ""/de/arbeitgeber/""}",dom,"{""render"": true, ""wait"": ""networkidle"", ""steps"": [{""tag"": ""title"", ""field"": ""title""}, {""attr"": ""class=demi"", ""field"": ""locations"", ""regex"": ""^([^|]+)"", ""optional"": true}, {""tag"": ""h3"", ""field"": ""description"", ""stop"": ""People & Culture"", ""html"": true}]}"
