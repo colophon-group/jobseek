@@ -5331,6 +5331,7 @@ netflix,netflix-careers,https://explore.jobs.netflix.net/careers,api_sniffer,"{"
 netjets,netjets-europe,https://netjets.jobs.hr.cloud.sap/europe,rss,"{""preset"": ""successfactors"", ""feed_url"": ""https://netjets.jobs.hr.cloud.sap/googlefeed.xml"", ""fetch_company"": true, ""url_filter"": ""/europe/job/"", ""job_filter"": {""exclude"": ""(?i)(?:Executive Jet Management|\\bEJME\\b)""}}",skip,
 netjets,netjets-us,https://netjets.jobs.hr.cloud.sap/us/,rss,"{""preset"": ""successfactors"", ""feed_url"": ""https://netjets.jobs.hr.cloud.sap/googlefeed.xml"", ""fetch_company"": true, ""url_filter"": ""/us/job/"", ""job_filter"": {""exclude"": ""(?i)QS Security(?: Services(?:,? LLC)?)?""}}",skip,
 netlify,netlify-greenhouse,https://job-boards.greenhouse.io/netlify,greenhouse,"{""token"": ""netlify""}",skip,
+nets-singapore,nets-singapore-careers,https://careers.nets.com.sg/search/?q=,rss,"{""preset"": ""successfactors"", ""feed_url"": ""https://careers.nets.com.sg/googlefeed.xml"", ""variant"": ""feed""}",skip,
 netskope,netskope-greenhouse,https://job-boards.greenhouse.io/netskope,greenhouse,"{""token"": ""netskope""}",skip,
 netwealth,netwealth-ashby,https://jobs.ashbyhq.com/netwealth,ashby,"{""token"": ""netwealth""}",skip,
 neuehealth,neuehealth-greenhouse,https://job-boards.greenhouse.io/neuehealth,greenhouse,"{""token"": ""neuehealth""}",skip,
