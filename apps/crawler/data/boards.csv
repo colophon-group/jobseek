@@ -5485,6 +5485,7 @@ ntt-data,ntt-data-romania,https://careers.nttdata.ro/viewalljobs/,rss,"{""preset
 ntt-data,ntt-data-singapore,https://ntt-data-singapore.careers-page.com/,manatal,"{""slug"": ""ntt-data-singapore""}",skip,
 ntt-data,ntt-data-uk,https://nttdata.jobs/vacancies,sitemap,"{""sitemap_url"": ""https://nttdata.jobs/sitemap.xml"", ""url_filter"": ""^http://nttdata\\.jobs/vacancies/\\d+/.+"", ""url_transform"": {""find"": ""^http://"", ""replace"": ""https://""}}",json-ld,"{""description_selector"": "".vacancy_description""}"
 ntt-data-europe-latam-branch-in-usa-inc,ntt-data-europe-latam-branch-in-usa-inc-greenhouse,https://job-boards.greenhouse.io/nttdatausa,greenhouse,"{""token"": ""nttdatausa""}",skip,
+ntuc-health,ntuc-health-careers,https://careers.ntuchealth.sg/,rss,"{""preset"": ""successfactors"", ""feed_url"": ""https://careers.ntuchealth.sg/googlefeed.xml"", ""variant"": ""feed""}",skip,
 nu-quantum,nu-quantum-careers,https://nu-quantum.workable.com/,workable,"{""token"": ""nu-quantum""}",workable,
 nubank,nubank-greenhouse,https://job-boards.greenhouse.io/nubank,greenhouse,"{""token"": ""nubank""}",skip,
 numa,numa-greenhouse,https://job-boards.greenhouse.io/numagroupgmbh,greenhouse,"{""token"": ""numagroupgmbh""}",skip,
