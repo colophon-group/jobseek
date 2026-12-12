@@ -935,6 +935,15 @@ test("Go Lightpanda B0 supervisor quality gate is protected", () => {
   );
 });
 
+test("native ordinary queue lane compares migrations with the base branch on every PR run", () => {
+  const ordinaryJob = jobBlock("test-go-ordinary");
+  const step = ordinaryJob.slice(ordinaryJob.indexOf("Verify deployed migrations are unchanged"));
+  assert.match(step, /if: matrix\.lane == 'queue' && needs\.changes\.outputs\.is_pr == 'true'\n/);
+  assert.match(step, /BASE_REF: \$\{\{ needs\.changes\.outputs\.base_ref \}\}/);
+  assert.match(step, /JOBSEEK_BASE_LOCAL_MIGRATIONS="\$base" go test .*TestLocalMigrationChainKeepsBaseRevisions/);
+  assert.doesNotMatch(step.slice(0, step.indexOf("- name:", 10)), /github\.event\.pull_request/);
+});
+
 test("Native B0 executor requires real PostgreSQL and Linux contracts", () => {
   const executorJob = jobBlock("test-go-b0-executor");
   const requiredCiJob = jobBlock("required-ci");
@@ -945,7 +954,7 @@ test("Native B0 executor requires real PostgreSQL and Linux contracts", () => {
   assert.match(executorJob, /JOBSEEK_B0_EXECUTOR_TEST_REDIS_URL: redis:\/\/127\.0\.0\.1:6384\/15/);
   assert.match(executorJob, /go test -race -tags integration -run '\^TestPrivateRedisAuthorityExpiryAndConservation\$'/);
   assert.match(executorJob, /JOBSEEK_B0_EXECUTOR_TEST_REDIS_URL="\$JOBSEEK_B0_EXECUTOR_TEST_REDIS_URL"/);
-  assert.match(executorJob, /alembic -c src\/migrations\/alembic\.ini upgrade head/);
+  assert.match(executorJob, /go run \. --migrate-local/);
   assert.match(executorJob, /go test -race \.\/\.\.\./);
   assert.match(executorJob, /go test -c -tags integration/);
   assert.match(executorJob, /TestInstalledNativeExecutorStartupBudgetHealthAndRecovery/);

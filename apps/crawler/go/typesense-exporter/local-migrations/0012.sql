@@ -1,5 +1,3 @@
--- Running upgrade 0011 -> 0012
-
 CREATE OR REPLACE FUNCTION jobseek_job_posting_cdc_writer_lock()
         RETURNS trigger
         LANGUAGE plpgsql
@@ -9,6 +7,8 @@ CREATE OR REPLACE FUNCTION jobseek_job_posting_cdc_writer_lock()
             RETURN NULL;
         END;
         $$;
+
+-- split-statement
 
 CREATE OR REPLACE FUNCTION jobseek_job_posting_cdc_stamp()
         RETURNS trigger
@@ -27,32 +27,50 @@ CREATE OR REPLACE FUNCTION jobseek_job_posting_cdc_stamp()
         END;
         $$;
 
+-- split-statement
+
 DROP TRIGGER IF EXISTS job_posting_cdc_lock_insert ON job_posting;
+
+-- split-statement
 
 DROP TRIGGER IF EXISTS job_posting_cdc_lock_update ON job_posting;
 
+-- split-statement
+
 DROP TRIGGER IF EXISTS job_posting_cdc_stamp_insert ON job_posting;
 
+-- split-statement
+
 DROP TRIGGER IF EXISTS job_posting_cdc_stamp_update ON job_posting;
+
+-- split-statement
 
 CREATE TRIGGER job_posting_cdc_lock_insert
         BEFORE INSERT ON job_posting
         FOR EACH STATEMENT
         EXECUTE FUNCTION jobseek_job_posting_cdc_writer_lock();
 
+-- split-statement
+
 CREATE TRIGGER job_posting_cdc_lock_update
         BEFORE UPDATE OF is_active, titles, locales, location_ids, location_types, employment_type, salary_min, salary_max, salary_currency, salary_period, salary_eur, experience_min, experience_max, occupation_id, seniority_id, technology_ids, description_r2_hash, updated_at ON job_posting
         FOR EACH STATEMENT
         EXECUTE FUNCTION jobseek_job_posting_cdc_writer_lock();
+
+-- split-statement
 
 CREATE TRIGGER job_posting_cdc_stamp_insert
         BEFORE INSERT ON job_posting
         FOR EACH ROW
         EXECUTE FUNCTION jobseek_job_posting_cdc_stamp();
 
+-- split-statement
+
 CREATE TRIGGER job_posting_cdc_stamp_update
         BEFORE UPDATE OF is_active, titles, locales, location_ids, location_types, employment_type, salary_min, salary_max, salary_currency, salary_period, salary_eur, experience_min, experience_max, occupation_id, seniority_id, technology_ids, description_r2_hash, updated_at ON job_posting
         FOR EACH ROW
         EXECUTE FUNCTION jobseek_job_posting_cdc_stamp();
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0012' WHERE alembic_version.version_num = '0011';

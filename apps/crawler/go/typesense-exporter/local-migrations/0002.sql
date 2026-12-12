@@ -1,5 +1,3 @@
--- Running upgrade 0001 -> 0002
-
 CREATE TABLE IF NOT EXISTS company (
             id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
             slug TEXT UNIQUE NOT NULL,
@@ -16,6 +14,8 @@ CREATE TABLE IF NOT EXISTS company (
             updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
         );
 
+-- split-statement
+
 ALTER TABLE job_posting
         ADD CONSTRAINT chk_location_arrays_length
         CHECK (
@@ -23,5 +23,7 @@ ALTER TABLE job_posting
             OR location_types IS NULL
             OR array_length(location_ids, 1) = array_length(location_types, 1)
         );
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0002' WHERE alembic_version.version_num = '0001';

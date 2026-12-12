@@ -1,8 +1,10 @@
--- Running upgrade 0025 -> 0026
-
 ALTER TABLE public.lightpanda_b0_write_fence DROP CONSTRAINT lightpanda_b0_write_fence_engine_owner_check;
 
+-- split-statement
+
 ALTER TABLE public.lightpanda_b0_write_fence ADD CONSTRAINT lightpanda_b0_write_fence_engine_owner_check CHECK (engine_owner IN ('python', 'go'));
+
+-- split-statement
 
 CREATE OR REPLACE FUNCTION public.jobseek_lightpanda_b0_require_write_fence(
     supplied_job_posting_id uuid,
@@ -274,5 +276,7 @@ BEGIN
     WHERE job_posting_id = supplied_job_posting_id;
 END;
 $$;;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0026' WHERE alembic_version.version_num = '0025';
