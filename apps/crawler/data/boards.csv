@@ -2251,6 +2251,9 @@ deloitte-india,deloitte-india-careers,https://career44.sapsf.com/career?company=
 deloitte-india,deloitte-india-us-india-offices,https://usijobs.deloitte.com/careersUSI/SearchJobs,dom,"{""render"": false, ""url_filter"": ""/JobDetail/"", ""pagination"": {""param_name"": ""jobOffset"", ""start"": 0, ""increment"": 10, ""max_pages"": 200}}",dom,"{""steps"": [{""tag"": ""h2"", ""field"": ""title""}, {""tag"": ""div"", ""attr"": ""class=article__header__text__subtitle"", ""optional"": true}, {""tag"": ""p"", ""attr"": ""class=paragraph"", ""field"": ""locations"", ""stop_attr"": ""class=breadcrumbs""}, {""tag"": ""h3"", ""text"": ""Position Summary""}, {""field"": ""description"", ""stop"": ""Our purpose"", ""html"": true}]}"
 deloitte-southeast-asia,deloitte-southeast-asia-careers,https://jobs.sea.deloitte.com/,rss,"{""preset"": ""successfactors""}",skip,
 delphi,delphi-ashby,https://jobs.ashbyhq.com/delphi,ashby,"{""token"": ""delphi""}",skip,
+delta-electronics,delta-electronics-americas,https://careers-delta-americas.icims.com/jobs/search?ss=1&in_iframe=1,icims,,json-ld,
+delta-electronics,delta-electronics-emea,https://careers.smartrecruiters.com/DeltaElectronics,smartrecruiters,,smartrecruiters,
+delta-electronics,delta-electronics-japan,https://en-gage.net/deltaww_saiyo/,dom,"{""link_selector"": ""a.linkKoma"", ""url_filter"": ""/deltaww_saiyo/work_[0-9]+/"", ""url_transform"": {""find"": ""\\?via_recruit_page=1$"", ""replace"": """"}}",json-ld,
 deltacapita,deltacapita-pinpoint,https://deltacapita.pinpointhq.com,pinpoint,"{""slug"": ""deltacapita""}",skip,
 dema,dema-teamtailor,https://dema.teamtailor.com/,rss,"{""preset"": ""teamtailor"", ""feed_url"": ""https://dema.teamtailor.com/jobs.rss""}",skip,
 demandbase,demandbase-ashby,https://jobs.ashbyhq.com/demandbase,ashby,"{""token"": ""demandbase""}",skip,
