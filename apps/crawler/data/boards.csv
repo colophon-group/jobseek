@@ -4201,6 +4201,7 @@ jeronimo-martins,jeronimo-martins-careers-sk,https://pracujvbiedronke.sk/,dom,"{
 jerry,jerry-pinpoint,https://jerry.pinpointhq.com,pinpoint,"{""slug"": ""jerry""}",skip,
 jet-aviation,jet-aviation-global,https://jobs.jetaviation.com/go/Global/9139402/,dom,"{""render"": false, ""link_selector"": ""a.jobTitle-link"", ""url_filter"": ""/job/"", ""pagination"": {""param_name"": ""startrow"", ""start"": 0, ""increment"": 50, ""max_pages"": 1000, ""url_template"": ""https://jobs.jetaviation.com/go/Global/9139402/{page}/""}}",dom,"{""steps"": [{""tag"": ""h1"", ""field"": ""title""}, {""field"": ""description"", ""html"": true, ""optional"": true, ""stop"": ""Apply""}, {""tag"": ""div"", ""text"": ""Location:"", ""offset"": 1, ""field"": ""location"", ""optional"": true, ""from"": 0}], ""render"": false}"
 jetbrains,jetbrains-careers,https://boards.greenhouse.io/jetbrains,greenhouse,,skip,
+jetset-pilates,jetset-pilates-careers,https://jobs.lever.co/jetsetpilates,lever,"{""token"": ""jetsetpilates"", ""exclude_blank_posting_ids"": [""d6375cd3-5ac2-4571-ac8c-d84f9c1c24ca"", ""76cc2c23-fdda-48c3-b809-14a1ad798417"", ""72b0f40b-c0d1-4b76-85d4-ba275c2a262f""]}",skip,
 jetzero,jetzero-greenhouse,https://job-boards.greenhouse.io/jetzero,greenhouse,"{""token"": ""jetzero""}",skip,
 jfrog,jfrog-greenhouse,https://job-boards.greenhouse.io/jfrog,greenhouse,"{""token"": ""jfrog""}",skip,
 jimmy,jimmy-careers,https://www.jimmy-energy.eu/carrieres,jarvi,"{""public_api_key"": ""d7124329-e3af-42ad-805c-9aef07f173b4"", ""currency"": ""EUR""}",skip,
