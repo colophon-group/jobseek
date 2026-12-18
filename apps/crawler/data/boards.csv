@@ -1761,6 +1761,7 @@ clariti-cloud-inc,clariti-cloud-inc-greenhouse,https://job-boards.greenhouse.io/
 clarity,clarity-ashby,https://jobs.ashbyhq.com/clarity,ashby,"{""token"": ""clarity""}",skip,
 clarity-innovations,clarity-innovations-greenhouse,https://job-boards.greenhouse.io/clarityinnovates,greenhouse,"{""token"": ""clarityinnovates""}",skip,
 clarium,clarium-ashby,https://jobs.ashbyhq.com/clarium,ashby,"{""token"": ""clarium""}",skip,
+clark-construction,clark-construction-careers,https://clark.wd503.myworkdayjobs.com/clarkexternal,workday,,workday,
 clark-germany-gmbh,clark-germany-gmbh-join,https://join.com/companies/clark,join,"{""slug"": ""clark""}",nextdata,"{""path"": ""props.pageProps.initialState.job"", ""fields"": {""title"": ""title"", ""description"": ""description"", ""locations"": ""city.cityName"", ""employment_type"": ""employmentType.googleType"", ""job_location_type"": ""workplaceType"", ""date_posted"": ""createdAt""}}"
 classdojo,classdojo-ashby,https://jobs.ashbyhq.com/classdojo,ashby,"{""token"": ""classdojo""}",skip,
 classen-industries-gmbh,classen-industries-gmbh-join,https://join.com/companies/classen-industriesde,join,"{""slug"": ""classen-industriesde""}",nextdata,"{""path"": ""props.pageProps.initialState.job"", ""fields"": {""title"": ""title"", ""description"": ""description"", ""locations"": ""city.cityName"", ""employment_type"": ""employmentType.googleType"", ""job_location_type"": ""workplaceType"", ""date_posted"": ""createdAt""}}"
