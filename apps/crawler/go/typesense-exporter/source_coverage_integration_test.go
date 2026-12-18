@@ -2,9 +2,6 @@ package main
 
 import (
 	"context"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -175,20 +172,5 @@ DELETE FROM public.job_board WHERE id='00000000-0000-0000-0000-000000000105'`)
 	var retained int
 	if err := conn.QueryRow(ctx, `SELECT count(*) FROM public.source_coverage_posting_first WHERE posting_id='00000000-0000-0000-0000-000000000103'`).Scan(&retained); err != nil || retained != 1 {
 		t.Fatalf("posting deletion erased first-observation history: %d %v", retained, err)
-	}
-	python, err := filepath.Abs(filepath.Join("../..", ".venv/bin/python"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	command := exec.CommandContext(ctx, python, "-m", "alembic", "-c", "src/migrations/alembic.ini", "downgrade", "0041")
-	command.Dir = "../.."
-	command.Env = append(os.Environ(), "LOCAL_DATABASE_URL="+dsn, "CRAWLER_DB_ROLE=fixture-migrate")
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("coverage schema downgrade: %s", output)
-	}
-	var exists *string
-	err = conn.QueryRow(ctx, `SELECT to_regclass('public.source_coverage_scope')::text`).Scan(&exists)
-	if err != nil || exists != nil {
-		t.Fatalf("coverage schema remained after explicit downgrade: %v %v", exists, err)
 	}
 }

@@ -1,5 +1,3 @@
--- Running upgrade 0022 -> 0023
-
 LOCK TABLE job_posting IN ACCESS EXCLUSIVE MODE;
 
 CREATE TABLE posting_identity_migration_receipt (
@@ -118,6 +116,8 @@ BEFORE INSERT OR UPDATE OF source_url ON job_posting
 FOR EACH ROW
 EXECUTE FUNCTION jobseek_job_posting_default_source_identity();;
 
+-- split-statement
+
 CREATE OR REPLACE FUNCTION jobseek_job_posting_cdc_stamp()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -166,5 +166,7 @@ BEFORE UPDATE OF source_url, is_active, titles, locales, location_ids,
 ON job_posting
 FOR EACH ROW
 EXECUTE FUNCTION jobseek_job_posting_cdc_stamp();;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0023' WHERE alembic_version.version_num = '0022';

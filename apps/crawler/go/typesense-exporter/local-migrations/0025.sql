@@ -1,5 +1,3 @@
--- Running upgrade 0024 -> 0025
-
 DO $$
 DECLARE
     intern_seniority_id integer;
@@ -26,5 +24,7 @@ BEGIN
     WHERE employment_type = 'internship';
 END
 $$;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0025' WHERE alembic_version.version_num = '0024';
