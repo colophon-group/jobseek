@@ -5155,6 +5155,7 @@ moelis,moelis-careers-workday,https://moelis.wd1.myworkdayjobs.com/Experienced-H
 moia-gmbh,moia-gmbh-greenhouse,https://job-boards.greenhouse.io/moia,greenhouse,"{""token"": ""moia""}",skip,
 molecubes,molecubes-careers,https://www.molecubes.com/jobs/,dom,"{""url_filter"": ""/jobs/.+"", ""defaults"": {""locations"": [""Gent, Belgium""]}}",dom,"{""steps"": [{""tag"": ""h1"", ""field"": ""title""}, {""tag"": ""p"", ""field"": ""description"", ""stop"": ""Interested?"", ""html"": true}], ""defaults"": {""locations"": [""Gent, Belgium""]}}"
 molg,molg-ashby,https://jobs.ashbyhq.com/molg,ashby,"{""token"": ""molg""}",skip,
+molina-healthcare,molina-healthcare-careers,https://hckd.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1,oracle_hcm,,oracle_hcm,"{""enrich"": [""description""]}"
 mollie,mollie-careers,https://jobs.ashbyhq.com/mollie/,ashby,"{""token"": ""mollie""}",skip,
 moloco,moloco-greenhouse,https://job-boards.greenhouse.io/moloco,greenhouse,"{""token"": ""moloco""}",skip,
 momence,momence-greenhouse,https://job-boards.greenhouse.io/momence,greenhouse,"{""token"": ""momence""}",skip,
