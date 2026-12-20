@@ -6929,6 +6929,7 @@ shimizu-north-america,shimizu-north-america-greenhouse,https://job-boards.greenh
 shipbob-inc,shipbob-inc-greenhouse,https://job-boards.greenhouse.io/shipbobinc,greenhouse,"{""token"": ""shipbobinc""}",skip,
 shippo,shippo-rippling,https://ats.rippling.com/shippo/jobs,rippling,"{""slug"": ""shippo""}",rippling,
 shipwell,shipwell-greenhouse,https://job-boards.greenhouse.io/shipwell,greenhouse,"{""token"": ""shipwell""}",skip,
+shopback,shopback-lever,https://jobs.lever.co/shopback-2,lever,,skip,
 shopee,shopee-brazil-apprentice,https://shopee-aprendiz.pandape.infojobs.com.br/,dom,"{""render"": false, ""link_selector"": ""a[href*=\""/Detail/\""]"", ""url_filter"": ""/Detail/[0-9]+"", ""advertised_total"": {""selector"": ""#subTotal"", ""regex"": ""^(\\d+)$""}}",json-ld,"{""description_selector"": ""#description .order-1 > .mb-20""}"
 shopee,shopee-brazil-pandape,https://shopee.pandape.infojobs.com.br/,computrabajo,"{""host"": ""shopee.pandape.infojobs.com.br"", ""variant"": ""pandape""}",json-ld,"{""description_selector"": ""#description .order-1 > .mb-20""}"
 shopee,shopee-careers,https://app.mokahr.com/social-recruitment/shopee/2963,mokahr,"{""org_id"": ""shopee"", ""site_id"": 2963}",mokahr,"{""enrich"": [""description"", ""locations"", ""employment_type"", ""date_posted"", ""base_salary""]}"
