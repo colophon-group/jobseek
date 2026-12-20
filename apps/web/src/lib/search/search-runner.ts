@@ -30,7 +30,6 @@ type CompanyPostingsInput = SearchFilters & {
 type CompanyPostingsResult = {
   postings: SearchResultPosting[];
   activeCount: number;
-  yearCount: number;
   truncated?: boolean;
 };
 type SimilarCompaniesResult = {
@@ -149,7 +148,6 @@ type WatchlistPostingsInput = WatchlistCandidateFilters & {
 type WatchlistRefreshResult = {
   postings: WatchlistPostingEntry[];
   total: number;
-  yearTotal: number;
 };
 
 /**
@@ -163,11 +161,8 @@ export async function tryGetWatchlistSnapshotDirect(
   if (!directEnabled) return null;
   try {
     const browser = await import("./typesense-browser-watchlist");
-    const [{ postings, total }, yearTotal] = await Promise.all([
-      browser.getWatchlistPostingsBrowser({ ...params, offset: 0, limit: 20 }),
-      browser.getWatchlistPostingYearCountBrowser(params),
-    ]);
-    return { postings, total, yearTotal };
+    const { postings, total } = await browser.getWatchlistPostingsBrowser({ ...params, offset: 0, limit: 20 });
+    return { postings, total };
   } catch (err) {
     logExternalError(
       "error",
@@ -206,35 +201,6 @@ export async function runGetWatchlistPostings(
   }
 }
 
-/**
- * Client runner for the watchlist "in the last year" count. Mirrors
- * the active-count fetch shape so the two badges on the watchlist
- * detail page can refetch in lockstep when filters change.
- *
- * Issue #3344 — before this, `yearTotal` was rendered as a static SSR
- * prop and went stale until the next full page reload. The active
- * count next to it kept updating via `runGetWatchlistPostings`, which
- * produced visible "active changes but year doesn't" divergence.
- */
-export async function runGetWatchlistPostingYearCount(
-  params: Omit<WatchlistPostingsInput, "offset" | "limit">,
-): Promise<number> {
-  if (!directEnabled) {
-    throw new Error("Browser watchlist search is unavailable");
-  }
-  try {
-    const m = await import("./typesense-browser-watchlist");
-    return await m.getWatchlistPostingYearCountBrowser(params);
-  } catch (err) {
-    logExternalError(
-      "error",
-      { service: "typesense", operation: "browser_watchlist_year_count" },
-      err,
-    );
-    throw err;
-  }
-}
-
 export async function runGetCompanyPostings(
   params: CompanyPostingsInput,
   isLoggedIn: boolean,
@@ -255,7 +221,7 @@ export async function tryGetCompanyPostingsDirect(
 ): Promise<CompanyPostingsResult | null> {
   if (!directEnabled) return null;
   if (!isLoggedIn && params.offset >= ANON_MAX_POSTINGS) {
-    return { postings: [], activeCount: 0, yearCount: 0, truncated: true };
+    return { postings: [], activeCount: 0, truncated: true };
   }
   try {
     const provider = await tryBrowserProvider();

@@ -358,11 +358,13 @@ export function MyJobsPage({
           >
             <JobDetailPanel
               postingId={selectedJob.postingId}
+              savedJobId={selectedJob.savedJobId}
               onClose={handleCloseDetail}
             />
           </div>
           <MobileJobDetailDialog
             postingId={selectedJob.postingId}
+            savedJobId={selectedJob.savedJobId}
             onClose={handleCloseDetail}
           />
         </>

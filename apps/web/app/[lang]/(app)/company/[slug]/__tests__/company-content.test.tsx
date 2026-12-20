@@ -94,7 +94,7 @@ function makeData(overrides: Partial<CompanyPageData> = {}): CompanyPageData {
     company: makeCompany(),
     postings: [],
     activeCount: 5,
-    yearCount: 8,
+
     parsed: {
       keywords: [],
       locations: [],
@@ -293,7 +293,7 @@ describe("CompanyContent browser initialization", () => {
 
   it("renders an explicit unavailable state without restoring broad shell results", async () => {
     currentSearchParams = new URLSearchParams("loc=missing-place");
-    const failed = makeData({ activeCount: 0, yearCount: 0, postings: [] });
+    const failed = makeData({ activeCount: 0, postings: [] });
     mockLoadCompanyBrowserData.mockResolvedValue({
       data: failed,
       unavailable: true,

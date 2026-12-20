@@ -524,7 +524,7 @@ invoked.
 
 Watchlist counts on the listing page are now denormalized via a single
 JOIN subquery (issue #3176). The watchlist detail page still runs the
-filter-precise count via `getWatchlistPostingDisplayCounts()`.
+filter-precise active count in the same query as its posting list.
 
 ### Server action compute
 

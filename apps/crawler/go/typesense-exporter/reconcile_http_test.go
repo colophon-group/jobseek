@@ -13,6 +13,37 @@ import (
 
 const reconciliationFixtureID = "a1000000-0000-0000-0000-000000000001"
 
+func TestCanonicalDeleteBatchesRequireBoundedAcknowledgements(t *testing.T) {
+	ids := make([]string, 101)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("a1000000-0000-0000-0000-%012x", i)
+	}
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete || r.URL.Path != "/collections/job_posting/documents" || r.Header.Get("X-TYPESENSE-API-KEY") != "test-key" {
+			t.Errorf("unexpected delete request: %s %s", r.Method, r.URL)
+		}
+		filter := r.URL.Query().Get("filter_by")
+		switch requests.Add(1) {
+		case 1:
+			if filter != "id: ["+strings.Join(ids[:100], ",")+"]" || r.URL.Query().Get("batch_size") != "100" {
+				t.Error("incorrect first deletion scope")
+			}
+			fmt.Fprint(w, `{"num_deleted":0}`)
+		case 2:
+			if filter != "id: ["+ids[100]+"]" || r.URL.Query().Get("batch_size") != "1" {
+				t.Error("incorrect second deletion scope")
+			}
+			fmt.Fprint(w, `{"num_deleted":2}`)
+		}
+	}))
+	defer server.Close()
+	client := reconciliationHTTP{Client: server.Client(), BaseURL: server.URL, Key: "test-key"}
+	if err := client.deleteIDs(context.Background(), ids); err == nil || requests.Load() != 2 {
+		t.Fatalf("invalid acknowledgement was accepted: requests=%d error=%v", requests.Load(), err)
+	}
+}
+
 func TestReconciliationExportRetriesWholeStreamWithoutPartialState(t *testing.T) {
 	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

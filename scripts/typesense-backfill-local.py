@@ -1,6 +1,6 @@
 """One-shot backfill: Hetzner Postgres → local Typesense.
 
-Reads job data from production Hetzner Postgres and company metadata from CSVs.
+Reads active postings from production Hetzner Postgres and company metadata from CSVs.
 For local development/testing only — not for production use.
 
 Usage:
@@ -342,10 +342,9 @@ async def backfill(limit: int | None = None):
         f"company mappings: {len(maps['company_slugs'])}"
     )
 
-    # Count total
-    total = await conn.fetchval("SELECT count(*) FROM job_posting")
+    total = await conn.fetchval("SELECT count(*) FROM job_posting WHERE is_active")
     target = min(total, limit) if limit else total
-    print(f"Backfilling {target:,} of {total:,} job postings...")
+    print(f"Backfilling {target:,} of {total:,} active job postings...")
 
     t0 = time.monotonic()
     exported = 0
@@ -359,7 +358,7 @@ async def backfill(limit: int | None = None):
             "location_ids, location_types, employment_type, source_url, "
             "first_seen_at, last_seen_at, salary_eur, experience_min, "
             "experience_max, occupation_id, seniority_id, technology_ids "
-            f"FROM job_posting ORDER BY first_seen_at, id "
+            "FROM job_posting WHERE is_active ORDER BY first_seen_at, id "
             f"LIMIT {batch_limit} OFFSET {offset}"
         )
         if not rows:

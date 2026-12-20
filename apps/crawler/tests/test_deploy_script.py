@@ -778,17 +778,45 @@ def _install_csv_host_docker(binary_dir: Path) -> None:
         "        if '=' in line: values.setdefault(*line.split('=', 1))\n"
         "    for key in ('CRAWLER_IMAGE_REF', 'BROWSER_IMAGE_REF', 'SHIM_IMAGE_REF'):\n"
         "        if not (Path(__file__).parent / f'omit-{key}').exists(): print(values[key])\n"
+        "elif args[:1] == ['run'] and '--check-board-disables' in args:\n"
+        "    mounts = [args[i + 1] for i, item in enumerate(args[:-1]) if item == '-v']\n"
+        "    data = [item for item in mounts if item.split(':')[1:] == ['/app/data', 'ro']]\n"
+        "    if len(data) != 1 or not Path(data[0].split(':')[0]).is_dir():\n"
+        "        print('installed crawler sync requires /app/data to be a separate '\n"
+        "              'read-only mount', file=sys.stderr)\n"
+        "        sys.exit(1)\n"
+        "    check_log = os.environ.get('TEST_CSV_CHECK_ARGS_LOG')\n"
+        "    order_log = os.environ.get('TEST_CSV_RUN_ORDER_LOG')\n"
+        "    if check_log: Path(check_log).write_text('\\n'.join(args) + '\\n')\n"
+        "    if order_log:\n"
+        "        with open(order_log, 'a') as handle: handle.write('check\\n')\n"
+        "    sys.exit(int(os.environ.get('TEST_CSV_CHECK_EXIT', '0')))\n"
         "elif args[:1] == ['run']:\n"
+        "    order_log = os.environ.get('TEST_CSV_RUN_ORDER_LOG')\n"
+        "    if order_log:\n"
+        "        with open(order_log, 'a') as handle: handle.write('sync\\n')\n"
         "    log = os.environ.get('TEST_CSV_SYNC_LOG')\n"
         "    env_log = os.environ.get('TEST_CSV_SYNC_ENV_LOG')\n"
         "    args_log = os.environ.get('TEST_CSV_SYNC_ARGS_LOG')\n"
+        "    runs_log = os.environ.get('TEST_CSV_SYNC_RUNS_LOG')\n"
+        "    volume = next((item for item in args if item.endswith(':/app/data:ro')), '')\n"
+        "    data = volume.split(':', 1)[0]\n"
+        "    role = next(item for item in args if item.startswith('CRAWLER_DB_ROLE='))\n"
+        "    role = role.split('=', 1)[1]\n"
         "    if args_log: Path(args_log).write_text('\\n'.join(args) + '\\n')\n"
         "    if log:\n"
-        "        volume = next((item for item in args if item.endswith(':/app/data:ro')), '')\n"
-        "        Path(log).write_text(volume.split(':', 1)[0] + '\\n')\n"
+        "        Path(log).write_text(data + '\\n')\n"
+        "    if runs_log:\n"
+        "        with open(runs_log, 'a') as runs: runs.write(f'{role} {data}\\n')\n"
         "    if env_log:\n"
         "        env_file = Path(args[args.index('--env-file') + 1])\n"
         "        Path(env_log).write_text(env_file.read_text())\n"
+        "    if role in os.environ.get('TEST_CSV_SYNC_FAIL_ROLES', '').split(','):\n"
+        "        loosen = os.environ.get('TEST_CSV_SYNC_LOOSEN_ON_FAILURE')\n"
+        "        if loosen: os.chmod(loosen, 0o640)\n"
+        "        sys.exit(1)\n"
+        "elif args[:2] == ['rm', '-f']:\n"
+        "    pass\n"
         "else:\n"
         "    raise AssertionError(args)\n",
     )
@@ -1118,6 +1146,140 @@ def test_csv_recovery_rejects_malformed_retained_web_credential(
     assert "postgresql://two" not in result.stderr
 
 
+def _run_failed_csv_publication(
+    tmp_path: Path, fail_roles: str, *, loosen_previous: bool = False
+) -> tuple[subprocess.CompletedProcess[str], list[str], Path, Path, Path]:
+    release_root = tmp_path / "releases"
+    candidates = tmp_path / "candidates"
+    candidates.mkdir()
+    runtime_contract = "1" * 64
+    previous, _ = _create_v3_release(
+        release_root, "release-previous", runtime_contract, "a" * 40, "previous"
+    )
+    active = tmp_path / ".crawler-active-release"
+    active.symlink_to(previous)
+    live_env = tmp_path / ".env"
+    shutil.copyfile(previous / "environment.env", live_env)
+    live_env.chmod(0o600)
+    revision = "b" * 40
+    candidate_id, data_contract, archive_sha = _create_csv_candidate(
+        candidates, revision, 91, 1, {"boards.csv": b"slug\ntarget\n"}
+    )
+    env = _csv_host_test_environment(tmp_path, release_root, active, live_env, candidates)
+    _install_csv_host_docker(tmp_path / "bin")
+    runs_log = tmp_path / "sync-runs.log"
+    env["TEST_CSV_SYNC_RUNS_LOG"] = str(runs_log)
+    env["TEST_CSV_SYNC_FAIL_ROLES"] = fail_roles
+    if loosen_previous:
+        env["TEST_CSV_SYNC_LOOSEN_ON_FAILURE"] = str(previous / "environment.env")
+    bash = "/opt/homebrew/bin/bash" if Path("/opt/homebrew/bin/bash").exists() else "bash"
+    result = subprocess.run(
+        [
+            bash,
+            str(CSV_SYNC_HOST),
+            revision,
+            runtime_contract,
+            data_contract,
+            candidate_id,
+            archive_sha,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    runs = runs_log.read_text(encoding="utf-8").splitlines() if runs_log.exists() else []
+    return result, runs, active, previous, tmp_path / "journal"
+
+
+def test_failed_csv_publication_recovery_restores_previous_data(tmp_path: Path) -> None:
+    result, runs, active, previous, journal = _run_failed_csv_publication(tmp_path, "csv-sync")
+
+    assert result.returncode != 0
+    assert "requires recovery before later mutation" not in result.stderr
+    assert runs[1:] == [f"recovery-sync {previous / 'data'}"]
+    assert not journal.exists()
+    assert active.resolve() == previous
+
+
+def test_failed_csv_publication_recovery_keeps_journal(tmp_path: Path) -> None:
+    result, runs, active, previous, journal = _run_failed_csv_publication(
+        tmp_path, "csv-sync,recovery-sync"
+    )
+
+    assert result.returncode != 0
+    assert "requires recovery before later mutation" in result.stderr
+    assert runs[1:] == [f"recovery-sync {previous / 'data'}"]
+    assert journal.exists()
+    assert active.resolve() == previous
+
+
+def test_failed_csv_publication_recovery_never_mounts_target_data(tmp_path: Path) -> None:
+    result, runs, active, previous, journal = _run_failed_csv_publication(
+        tmp_path, "csv-sync", loosen_previous=True
+    )
+
+    assert result.returncode != 0
+    assert "committed crawler environment permissions are unsafe" in result.stderr
+    assert "requires recovery before later mutation" in result.stderr
+    assert [run.split(" ", 1)[0] for run in runs] == ["csv-sync"]
+    assert journal.exists()
+    assert active.resolve() == previous
+
+
+def test_failed_bootstrap_recovery_never_promotes_unsynced_target(tmp_path: Path) -> None:
+    release_root = tmp_path / "releases"
+    candidates = tmp_path / "candidates"
+    candidates.mkdir()
+    legacy, identity = _create_legacy_format2_release(release_root, "legacy.production", "b")
+    previous_revision = "c" * 40
+    active = tmp_path / ".crawler-active-release"
+    active.symlink_to(legacy)
+    live_env = tmp_path / ".env"
+    shutil.copyfile(legacy / "environment.env", live_env)
+    live_env.chmod(0o600)
+    env = _csv_host_test_environment(tmp_path, release_root, active, live_env, candidates)
+    _install_csv_host_docker(tmp_path / "bin")
+    runs_log = tmp_path / "sync-runs.log"
+    env["TEST_CSV_SYNC_RUNS_LOG"] = str(runs_log)
+    env["TEST_CSV_SYNC_FAIL_ROLES"] = "bootstrap-sync,recovery-sync"
+    candidate_id, data_contract, archive_sha = _create_csv_candidate(
+        candidates,
+        previous_revision,
+        92,
+        1,
+        {"boards.csv": b"slug\nB\n"},
+        identity["runtime_contract"],
+        [previous_revision, identity["source_revision"]],
+    )
+    bash = "/opt/homebrew/bin/bash" if Path("/opt/homebrew/bin/bash").exists() else "bash"
+    result = subprocess.run(
+        [
+            bash,
+            str(CSV_SYNC_HOST),
+            "--bootstrap-current",
+            previous_revision,
+            identity["runtime_contract"],
+            data_contract,
+            candidate_id,
+            archive_sha,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode != 0
+    assert "requires recovery before later mutation" in result.stderr
+    runs = runs_log.read_text(encoding="utf-8").splitlines()
+    assert [run.split(" ", 1)[0] for run in runs] == ["bootstrap-sync", "recovery-sync"]
+    assert active.resolve() == legacy.resolve()
+    journal = tmp_path / "journal"
+    assert journal.exists()
+    assert "SYNC_SUCCEEDED=0\n" in journal.read_text(encoding="utf-8")
+
+
 def test_current_csv_sync_runtime_environment_omits_web_credential(tmp_path: Path) -> None:
     release_root = tmp_path / "releases"
     candidates = tmp_path / "candidates"
@@ -1165,6 +1327,436 @@ def test_current_csv_sync_runtime_environment_omits_web_credential(tmp_path: Pat
     assert "uv" not in arguments
     assert "--env-file" in arguments
     assert f"{active.resolve() / 'data'}:/app/data:ro" in arguments
+
+
+def _csv_board_check_case(tmp_path: Path) -> tuple[list[str], dict[str, str], Path, Path, Path]:
+    release_root = tmp_path / "releases"
+    candidates = tmp_path / "candidates"
+    candidates.mkdir()
+    runtime_contract = "1" * 64
+    current, _ = _create_v3_release(
+        release_root, "release-current", runtime_contract, "a" * 40, "current"
+    )
+    active = tmp_path / ".crawler-active-release"
+    active.symlink_to(current)
+    live_env = tmp_path / ".env"
+    shutil.copyfile(current / "environment.env", live_env)
+    live_env.chmod(0o600)
+    revision = "b" * 40
+    candidate_id, data_contract, archive_sha = _create_csv_candidate(
+        candidates, revision, 91, 1, {"boards.csv": b"slug\nnext\n"}
+    )
+    env = _csv_host_test_environment(tmp_path, release_root, active, live_env, candidates)
+    _install_csv_host_docker(tmp_path / "bin")
+    env["TEST_CSV_CHECK_ARGS_LOG"] = str(tmp_path / "check-args.log")
+    env["TEST_CSV_SYNC_ARGS_LOG"] = str(tmp_path / "sync-args.log")
+    env["TEST_CSV_RUN_ORDER_LOG"] = str(tmp_path / "run-order.log")
+    bash = "/opt/homebrew/bin/bash" if Path("/opt/homebrew/bin/bash").exists() else "bash"
+    command = [
+        bash,
+        str(CSV_SYNC_HOST),
+        revision,
+        runtime_contract,
+        data_contract,
+        candidate_id,
+        archive_sha,
+    ]
+    return command, env, release_root, current, active
+
+
+def test_csv_publication_board_disable_refusal_writes_no_journal(tmp_path: Path) -> None:
+    command, env, release_root, current, active = _csv_board_check_case(tmp_path)
+    env["TEST_CSV_CHECK_EXIT"] = "65"
+
+    result = subprocess.run(command, check=False, capture_output=True, text=True, env=env)
+
+    assert result.returncode == 65, result.stderr
+    assert "CSV publication refused before any write" in result.stderr
+    assert not (tmp_path / "journal").exists()
+    assert active.resolve() == current.resolve()
+    assert list(release_root.glob("data-*")) == []
+    assert not (tmp_path / "sync-args.log").exists()
+    assert (tmp_path / "run-order.log").read_text().splitlines() == ["check"]
+    assert list(tmp_path.glob("jobseek-csv-sync-env.*")) == []
+    arguments = (tmp_path / "check-args.log").read_text().splitlines()
+    image = arguments[arguments.index("go-typesense-exporter") - 1]
+    assert f"CRAWLER_IMAGE_REF={image}\n" in (current / "environment.env").read_text()
+    assert arguments[arguments.index("go-typesense-exporter") :] == [
+        "go-typesense-exporter",
+        "--sync-registry",
+        "--check-board-disables",
+        "--refusal-dispatch",
+        "gh workflow run sync-data.yml -R colophon-group/jobseek -f revision=" + "b" * 40,
+    ]
+    mounts = [item for item in arguments if item.endswith(":/app/data:ro")]
+    assert len(mounts) == 1
+    assert Path(mounts[0].split(":", 1)[0]).parent.parent == release_root
+    assert Path(mounts[0].split(":", 1)[0]).parent.name.startswith("data-" + "b" * 40)
+
+
+def test_csv_publication_board_disable_check_failure_fails_closed(tmp_path: Path) -> None:
+    # An image without the check rejects the flag with a usage error.
+    command, env, release_root, current, active = _csv_board_check_case(tmp_path)
+    env["TEST_CSV_CHECK_EXIT"] = "1"
+
+    result = subprocess.run(command, check=False, capture_output=True, text=True, env=env)
+
+    assert result.returncode == 1
+    assert not (tmp_path / "journal").exists()
+    assert active.resolve() == current.resolve()
+    assert list(release_root.glob("data-*")) == []
+    assert not (tmp_path / "sync-args.log").exists()
+
+
+def test_csv_publication_passes_allowance_to_board_disable_check(tmp_path: Path) -> None:
+    command, env, _, current, active = _csv_board_check_case(tmp_path)
+    env["SYNC_ALLOW_BOARD_DISABLES"] = "120"
+
+    result = subprocess.run(command, check=False, capture_output=True, text=True, env=env)
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "run-order.log").read_text().splitlines() == ["check", "sync"]
+    assert (tmp_path / "check-args.log").read_text().splitlines()[-2:] == [
+        "--allow-board-disables",
+        "120",
+    ]
+    assert "--allow-board-disables" not in (tmp_path / "sync-args.log").read_text()
+    assert active.resolve() != current.resolve()
+    assert not (tmp_path / "journal").exists()
+
+
+@pytest.mark.parametrize("allowance", ["-1", "1e3", "01", "1234567", " 5"])
+def test_csv_publication_rejects_invalid_allowance_before_mutation(
+    tmp_path: Path, allowance: str
+) -> None:
+    command, env, release_root, current, active = _csv_board_check_case(tmp_path)
+    env["SYNC_ALLOW_BOARD_DISABLES"] = allowance
+
+    result = subprocess.run(command, check=False, capture_output=True, text=True, env=env)
+
+    assert result.returncode == 1
+    assert "SYNC_ALLOW_BOARD_DISABLES must be a non-negative whole number" in result.stderr
+    assert not (tmp_path / "run-order.log").exists()
+    assert active.resolve() == current.resolve()
+    assert list(release_root.glob("data-*")) == []
+
+
+def test_csv_board_disable_check_runs_under_lock_before_journal() -> None:
+    sync_host = CSV_SYNC_HOST.read_text()
+    main_flow = sync_host[
+        sync_host.index('\nload_committed_release\nprune_publications "$CANDIDATE_ID"') :
+    ]
+
+    runtime = main_flow.index('verify_runtime_contract "$RUNTIME_CONTRACT_SHA256"')
+    check = main_flow.index('check_board_disables "$candidate_generation" || board_check_status=$?')
+    previous = main_flow.index('previous_release="$ACTIVE_RELEASE"')
+    journal = main_flow.index("write_journal 0")
+    sync = main_flow.index("sync_release_data")
+    assert runtime < check < previous < journal < sync
+
+    function = sync_host[
+        sync_host.index("check_board_disables() {") : sync_host.index("write_journal() {")
+    ]
+    assert 'build_runtime_env "$generation" native || return 1' in function
+    assert '"$ACTIVE_IMAGE_REF"' in function
+    assert '-v "$generation/data:/app/data:ro"' in function
+    assert 'rm -f "$RUNTIME_ENV" || return 1' in function
+
+
+def test_board_disable_allowance_inputs_reach_both_publication_paths() -> None:
+    sync_workflow = yaml.safe_load(SYNC_DATA_WORKFLOW.read_text())
+    sync_inputs = sync_workflow[True]["workflow_dispatch"]["inputs"]
+    assert sync_inputs["allow_board_disables"]["type"] == "string"
+    sync_job = sync_workflow["jobs"]["sync"]
+    assert sync_job["env"]["SYNC_ALLOW_BOARD_DISABLES"] == "${{ inputs.allow_board_disables }}"
+    validation = next(
+        step for step in sync_job["steps"] if step.get("name") == "Validate requested data snapshot"
+    )
+    assert "allow_board_disables must be a non-negative whole number" in validation["run"]
+    ssh = next(step for step in sync_job["steps"] if step.get("name") == "Run sync via SSH")
+    assert "SYNC_ALLOW_BOARD_DISABLES" in ssh["with"]["envs"].split(",")
+
+    deploy_workflow = yaml.safe_load(DEPLOY_WORKFLOW.read_text())
+    deploy_inputs = deploy_workflow[True]["workflow_dispatch"]["inputs"]
+    assert deploy_inputs["allow_board_disables"]["type"] == "string"
+    preflight = deploy_workflow["jobs"]["preflight"]["steps"]
+    validation = next(
+        step for step in preflight if step.get("name") == "Validate board-disable allowance"
+    )
+    assert validation["env"]["ALLOW_BOARD_DISABLES"] == "${{ inputs.allow_board_disables }}"
+    deploy_step = next(
+        step
+        for step in deploy_workflow["jobs"]["deploy"]["steps"]
+        if step.get("name") == "Deploy via SSH"
+    )
+    assert "JOBSEEK_ALLOW_BOARD_DISABLES" in deploy_step["with"]["envs"].split(",")
+    assert (
+        deploy_step["env"]["JOBSEEK_ALLOW_BOARD_DISABLES"] == "${{ inputs.allow_board_disables }}"
+    )
+    for value, valid in (
+        ("", True),
+        ("0", True),
+        ("85", True),
+        ("-1", False),
+        ("01", False),
+        ("x", False),
+    ):
+        result = subprocess.run(
+            ["bash", "-c", validation["run"]],
+            env={**os.environ, "ALLOW_BOARD_DISABLES": value},
+            capture_output=True,
+            check=False,
+        )
+        assert (result.returncode == 0) is valid, value
+    pattern = "=~ ^(0|[1-9][0-9]{0,5})$ ]]"
+    sync_validation = next(
+        step for step in sync_job["steps"] if step.get("name") == "Validate requested data snapshot"
+    )
+    for text in (sync_validation["run"], CSV_SYNC_HOST.read_text(), DEPLOY_SH.read_text()):
+        assert pattern in text
+
+
+def test_deploy_board_disable_check_precedes_arm_recovery_quiescence_and_migration() -> None:
+    script = DEPLOY_SH.read_text()
+
+    initialize = script.index("\ninitialize_ghcr_docker_config\n")
+    headroom = script.index("\nensure_deploy_disk_headroom\n")
+    pull = script.index('\ndocker pull --quiet "$CRAWLER_IMAGE_REF" >/dev/null\n')
+    prepare = script.index("\nprepare_forward_data_snapshot\n")
+    check = script.index("\ncheck_forward_board_disables\n")
+    snapshot = script.index("\nverify_active_deploy_snapshot\n")
+    arm = script.index("\narm_deploy_rollback\n")
+    recover = script.index('crawler-csv-sync-host.sh" --recover-only')
+    bootstrap = script.index("\n  --bootstrap-current \\")
+    maintenance = script.index("\nstart_maintenance_window\n")
+    quiesce = script.index("\nstop_crawler_services 60")
+    migrate = script.index("  --migrate-local\n")
+    forward_sync = script.index("\nFORWARD_SYNC_STARTED=1\n")
+    assert (
+        initialize
+        < headroom
+        < pull
+        < prepare
+        < check
+        < snapshot
+        < arm
+        < recover
+        < bootstrap
+        < maintenance
+        < quiesce
+        < migrate
+        < forward_sync
+    )
+    assert script.count("\nensure_deploy_disk_headroom\n") == 1
+    assert script.count("\nprepare_forward_data_snapshot\n") == 1
+    assert script.count("\ncheck_forward_board_disables\n") == 1
+
+
+@pytest.mark.parametrize(
+    ("allowance", "expected_tail"),
+    [
+        (
+            "",
+            [
+                "--refusal-dispatch",
+                "gh workflow run deploy-crawler-browser.yml -R colophon-group/jobseek --ref main",
+            ],
+        ),
+        (
+            "400",
+            [
+                "--refusal-dispatch",
+                "gh workflow run deploy-crawler-browser.yml -R colophon-group/jobseek --ref main",
+                "--allow-board-disables",
+                "400",
+            ],
+        ),
+    ],
+)
+def test_deploy_board_disable_check_mounts_forward_data_snapshot_read_only(
+    tmp_path: Path, allowance: str, expected_tail: list[str]
+) -> None:
+    script = DEPLOY_SH.read_text()
+    function = script[
+        script.index("check_forward_board_disables() {") : script.index(
+            "verify_compose_service_image() {"
+        )
+    ]
+    binary_dir = tmp_path / "bin"
+    binary_dir.mkdir()
+    args_log = tmp_path / "docker-args.log"
+    _write_executable(
+        binary_dir / "docker",
+        f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" >"{args_log}"\nexit "${{DOCKER_EXIT:-0}}"\n',
+    )
+    snapshot = tmp_path / "forward" / "data"
+    snapshot.mkdir(parents=True)
+    harness = "\n".join(
+        (
+            "set -euo pipefail",
+            'FORWARD_DATA_SNAPSHOT="$TEST_FORWARD_DATA_SNAPSHOT"',
+            "OWNER=colophon-group",
+            'CRAWLER_IMAGE_REF="ghcr.io/colophon-group/jobseek-crawler@sha256:' + "e" * 64 + '"',
+            "MAINTENANCE_PROVENANCE_LABELS=(--label jobseek.maintenance.operation=crawler-deploy)",
+            f'ALLOW_BOARD_DISABLES="{allowance}"',
+            function,
+            "check_forward_board_disables",
+        )
+    )
+    for docker_exit in ("0", "65"):
+        result = subprocess.run(
+            ["bash", "-c", harness],
+            check=False,
+            capture_output=True,
+            text=True,
+            env={
+                **os.environ,
+                "PATH": f"{binary_dir}:{os.environ['PATH']}",
+                "DOCKER_EXIT": docker_exit,
+                "TEST_FORWARD_DATA_SNAPSHOT": str(snapshot),
+            },
+        )
+        assert result.returncode == int(docker_exit), result.stderr
+    arguments = args_log.read_text().splitlines()
+    assert arguments[:2] == ["run", "--rm"]
+    mounts = [arguments[i + 1] for i, item in enumerate(arguments) if item == "-v"]
+    assert mounts == [f"{snapshot}:/app/data:ro"]
+    assert "LOCAL_DATABASE_URL" in arguments
+    image = arguments.index("ghcr.io/colophon-group/jobseek-crawler@sha256:" + "e" * 64)
+    assert arguments.index("-v") < image
+    assert arguments[image + 1 :] == [
+        "go-typesense-exporter",
+        "--sync-registry",
+        "--check-board-disables",
+        *expected_tail,
+    ]
+
+    args_log.unlink()
+    for missing in ("", str(tmp_path / "absent")):
+        result = subprocess.run(
+            ["bash", "-c", harness],
+            check=False,
+            capture_output=True,
+            text=True,
+            env={
+                **os.environ,
+                "PATH": f"{binary_dir}:{os.environ['PATH']}",
+                "TEST_FORWARD_DATA_SNAPSHOT": missing,
+            },
+        )
+        assert result.returncode == 1
+        assert not args_log.exists()
+
+
+@pytest.mark.usefixtures("bind_native_deployment_fixture")
+def test_deploy_board_disable_refusal_removes_forward_data_snapshot_on_exit(
+    tmp_path: Path,
+) -> None:
+    script = DEPLOY_SH.read_text()
+    credential_support = script[
+        script.index("cleanup_ghcr_docker_config() {") : script.index("stop_maintenance_window() {")
+    ]
+    csv_helpers = script[
+        script.index("verify_exact_csv_tree() {") : script.index("\nread_exact_release_value() {")
+    ]
+    forward_helpers = script[
+        script.index("prepare_forward_data_snapshot() {") : script.index(
+            "\nsnapshot_active_deploy_specs() {"
+        )
+    ]
+    check = script[
+        script.index("check_forward_board_disables() {") : script.index(
+            "verify_compose_service_image() {"
+        )
+    ]
+    image_data = tmp_path / "image-data"
+    image_data.mkdir()
+    (image_data / "boards.csv").write_bytes(b"slug\na\n")
+    (image_data / "README.md").write_bytes(b"not data\n")
+    boards_digest = hashlib.sha256(b"slug\na\n").hexdigest()
+    manifest = f"{boards_digest}  boards.csv\n".encode()
+    deploy_dir = tmp_path / "deploy"
+    deploy_dir.mkdir()
+    run_log = tmp_path / "run.log"
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    _write_executable(
+        binaries / "docker",
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        'case "$1" in\n'
+        "  login) cat >/dev/null ;;\n"
+        "  create) printf 'candidate-container\\n' ;;\n"
+        '  cp) cp -R "$TEST_IMAGE_DATA/." "$3" ;;\n'
+        "  rm) : ;;\n"
+        "  run)\n"
+        '    for arg in "$@"; do\n'
+        '      case "$arg" in\n'
+        '        *:/app/data:ro) ls "${arg%%:*}" >"$TEST_RUN_LOG" ;;\n'
+        "      esac\n"
+        "    done\n"
+        "    exit 65 ;;\n"
+        "  *) exit 91 ;;\n"
+        "esac\n",
+    )
+    _write_executable(
+        binaries / "sha256sum",
+        "#!/usr/bin/env python3\n"
+        "import hashlib, pathlib, sys\n"
+        "path = pathlib.Path(sys.argv[-1])\n"
+        "if sys.argv[1:] == ['--strict', '--status', '-c', 'crawler-deploy-tools.sha256']:\n"
+        "    for line in path.read_text().splitlines():\n"
+        "        digest, name = line.split('  ')\n"
+        "        if hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest() != digest:\n"
+        "            sys.exit(1)\n"
+        "else:\n"
+        "    print(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path}')\n",
+    )
+    harness = "\n".join(
+        (
+            "set -Eeuo pipefail",
+            'DEPLOY_DIR="$TEST_DEPLOY_DIR"',
+            'GHCR_DOCKER_CONFIG=""',
+            'GHCR_PULL_USERNAME="github-actions[bot]"',
+            'GHCR_PULL_TOKEN="short-lived-token"',
+            'JOBSEEK_DEPLOY_REVISION="' + "a" * 40 + '"',
+            'CRAWLER_IMAGE_REF="ghcr.io/example/crawler@sha256:' + "1" * 64 + '"',
+            'JOBSEEK_DATA_CONTRACT_SHA256="$TEST_EXPECTED_CONTRACT"',
+            'FORWARD_DATA_STAGING_ROOT=""',
+            'FORWARD_DATA_SNAPSHOT=""',
+            'FORWARD_DATA_FILES_MANIFEST=""',
+            "OWNER=colophon-group",
+            'ALLOW_BOARD_DISABLES=""',
+            "MAINTENANCE_PROVENANCE_LABELS=(--label jobseek.maintenance.operation=crawler-deploy)",
+            credential_support,
+            csv_helpers,
+            forward_helpers,
+            check,
+            "initialize_ghcr_docker_config",
+            "prepare_forward_data_snapshot",
+            "check_forward_board_disables",
+            "echo unreachable",
+        )
+    )
+    result = subprocess.run(
+        ["bash", "-c", harness],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "PATH": f"{binaries}:{os.environ['PATH']}",
+            "TEST_DEPLOY_DIR": str(deploy_dir),
+            "TEST_IMAGE_DATA": str(image_data),
+            "TEST_EXPECTED_CONTRACT": hashlib.sha256(manifest).hexdigest(),
+            "TEST_RUN_LOG": str(run_log),
+        },
+    )
+    assert result.returncode == 65, result.stderr
+    assert "unreachable" not in result.stdout
+    assert run_log.read_text().splitlines() == ["boards.csv"]
+    assert list(deploy_dir.glob(".crawler-forward-data-*")) == []
+    assert list(deploy_dir.glob(".ghcr-docker-config.*")) == []
 
 
 def test_legacy_format1_bootstrap_rejects_any_unattested_override_without_mutation(
@@ -3684,7 +4276,7 @@ def test_typesense_readiness_is_required_before_arming_crawler_rollback() -> Non
     arm = script.index("\narm_deploy_rollback\n")
 
     assert preflight < arm
-    assert "jq -e '.ok == true'" in script[preflight:arm]
+    assert 'json.load(sys.stdin).get("ok") is True' in script[preflight:arm]
     assert "Typesense is not ready for crawler deployment or rollback" in script[preflight:arm]
 
 

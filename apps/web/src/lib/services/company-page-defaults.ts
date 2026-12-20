@@ -52,7 +52,6 @@ export async function fetchCompanyPageDefaults(params: {
     similarCompanies,
     postings: postingsResult?.postings ?? [],
     activeCount: postingsResult?.activeCount ?? 0,
-    yearCount: postingsResult?.yearCount ?? 0,
     truncated: postingsResult?.truncated,
     parsed: EMPTY_PARSED_FILTERS,
     displayCurrency,

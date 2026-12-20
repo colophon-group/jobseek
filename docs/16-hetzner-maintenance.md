@@ -1852,6 +1852,11 @@ read-only, 24-hour detector for running unmanaged containers and active-exited
 transient services in scheduled crawler maintenance. It does not replace the
 fleet conformance or authorize cleanup.
 
+The native check recognizes the narrowed-filter worker when the active
+`jobseek-ai-filter-refresh.service` has an attached Docker client for the
+container name, pinned image, and worker entry point. A name match alone
+still reports an unmanaged container.
+
 ## Codex Runner Timers
 
 The recurring company-request resolver and daily Codex routines run on the
