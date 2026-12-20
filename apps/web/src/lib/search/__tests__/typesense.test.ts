@@ -66,7 +66,6 @@ function companyHit(
   id: string,
   name: string,
   activePostingCount: number,
-  yearPostingCount: number,
 ) {
   return {
     document: {
@@ -74,7 +73,6 @@ function companyHit(
       name,
       slug: id,
       active_posting_count: activePostingCount,
-      year_posting_count: yearPostingCount,
     },
   };
 }
@@ -100,8 +98,8 @@ function companyResponse() {
   return {
     found: 2,
     hits: [
-      companyHit("stale-bigco", "Stale BigCo", 50_000, 50_000),
-      companyHit("fresh-co", "Fresh Co", 1, 1),
+      companyHit("stale-bigco", "Stale BigCo", 50_000),
+      companyHit("fresh-co", "Fresh Co", 1),
     ],
   };
 }
@@ -126,13 +124,13 @@ function outOfOrderPostingsResponse() {
 function mixedCompanyResponse() {
   return {
     found: 1,
-    hits: [companyHit("mixed-co", "Mixed Co", 2, 2)],
+    hits: [companyHit("mixed-co", "Mixed Co", 2)],
   };
 }
 
 function rankedCompanyHits(ids: string[]) {
   return ids.map((id, index) =>
-    companyHit(id, `Company ${id}`, ids.length - index, ids.length - index),
+    companyHit(id, `Company ${id}`, ids.length - index),
   );
 }
 
@@ -194,8 +192,8 @@ function blankCompanyFacetResponse() {
 function canonicalBlankCompanyResponse() {
   return {
     hits: [
-      companyHit("company-a", "Advance Auto Parts", 4_867, 4_867),
-      companyHit("company-b", "O'Reilly Auto Parts", 4_348, 4_348),
+      companyHit("company-a", "Advance Auto Parts", 4_867),
+      companyHit("company-b", "O'Reilly Auto Parts", 4_348),
     ],
   };
 }
@@ -240,7 +238,7 @@ describe("TypesenseSearchProvider.listTopCompanies", () => {
       params: {
         q: "*",
         filter_by: "active_posting_count:>0",
-        sort_by: "active_posting_count:desc,year_posting_count:desc",
+        sort_by: "active_posting_count:desc",
         offset: 0,
         limit: 2,
       },
@@ -358,9 +356,6 @@ describe("TypesenseSearchProvider.listTopCompanies", () => {
         if (params.group_by === "company_id") {
           return blankCompanyGroupedResponse();
         }
-        if (String(params.filter_by).includes("first_seen_at:>")) {
-          return blankCompanyFacetResponse();
-        }
         return blankCompanyFacetResponse();
       },
     );
@@ -434,7 +429,7 @@ describe("TypesenseBrowserProvider.listTopCompanies", () => {
       params: {
         q: "*",
         filter_by: "active_posting_count:>0",
-        sort_by: "active_posting_count:desc,year_posting_count:desc",
+        sort_by: "active_posting_count:desc",
         offset: "0",
         limit: "2",
       },
@@ -685,7 +680,7 @@ describe("exact posting counts for AI-filter eligibility", () => {
     mocks.search.mockImplementation(
       async (collection: string, params: Record<string, unknown>) => {
         if (collection === "company") {
-          return { found: 1, hits: [companyHit("fresh-co", "Fresh Co", 37, 37)] };
+          return { found: 1, hits: [companyHit("fresh-co", "Fresh Co", 37)] };
         }
         if (params.group_by === "company_id") return keywordResult();
         return yearFacetResult();
@@ -717,7 +712,7 @@ describe("exact posting counts for AI-filter eligibility", () => {
         if (collection === "company") {
           return Response.json({
             found: 1,
-            hits: [companyHit("fresh-co", "Fresh Co", 37, 37)],
+            hits: [companyHit("fresh-co", "Fresh Co", 37)],
           });
         }
         if (parsed.searchParams.get("group_by") === "company_id") {
@@ -747,9 +742,7 @@ describe("loadPostingsWithCounts multi_search batching", () => {
   function batchResponse() {
     return {
       results: [
-        { found: 2, hits: [freshPosting, freshRole] },
-        { found: 7 },
-        { found: 11 },
+        { found: 7, hits: [freshPosting, freshRole] },
       ],
     };
   }
@@ -764,12 +757,12 @@ describe("loadPostingsWithCounts multi_search batching", () => {
     ["a structurally invalid posting", { found: 1, hits: [{ document: {} }] }],
   ];
 
-  it("uses one ordered SDK batch for postings and both counts", async () => {
+  it("takes the postings and active total from the same search", async () => {
     mocks.multiSearch.mockResolvedValue(batchResponse());
 
     const result = await new TypesenseSearchProvider().loadPostingsWithCounts(params);
 
-    expect(result).toMatchObject({ activeCount: 7, yearCount: 11 });
+    expect(result).toMatchObject({ activeCount: 7 });
     expect(result.postings.map((posting) => posting.id)).toEqual([
       freshPosting.document.id,
       freshRole.document.id,
@@ -778,10 +771,8 @@ describe("loadPostingsWithCounts multi_search batching", () => {
     const batch = mocks.multiSearch.mock.calls[0][0] as {
       searches: Array<Record<string, unknown>>;
     };
-    expect(batch.searches).toHaveLength(3);
+    expect(batch.searches).toHaveLength(1);
     expect(batch.searches.map((search) => search.collection)).toEqual([
-      "job_posting",
-      "job_posting",
       "job_posting",
     ]);
     expect(batch.searches[0]).toMatchObject({
@@ -790,9 +781,6 @@ describe("loadPostingsWithCounts multi_search batching", () => {
       per_page: 2,
       page: 1,
     });
-    expect(batch.searches[1]).toMatchObject({ q: "engineer", per_page: 0 });
-    expect(batch.searches[2]).toMatchObject({ q: "engineer", per_page: 0 });
-    expect(String(batch.searches[2].filter_by)).toContain("first_seen_at:>");
   });
 
   it("retries the whole SDK batch after a transient transport failure", async () => {
@@ -806,7 +794,7 @@ describe("loadPostingsWithCounts multi_search batching", () => {
       const pending = new TypesenseSearchProvider().loadPostingsWithCounts(params);
       await vi.runAllTimersAsync();
 
-      await expect(pending).resolves.toMatchObject({ activeCount: 7, yearCount: 11 });
+      await expect(pending).resolves.toMatchObject({ activeCount: 7 });
       expect(mocks.multiSearch).toHaveBeenCalledTimes(2);
       expect(warn).toHaveBeenCalledOnce();
     } finally {
@@ -817,11 +805,11 @@ describe("loadPostingsWithCounts multi_search batching", () => {
 
   it("fails the entire SDK batch when a result slot is missing", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    mocks.multiSearch.mockResolvedValue({ results: batchResponse().results.slice(0, 2) });
+    mocks.multiSearch.mockResolvedValue({ results: [] });
 
     await expect(
       new TypesenseSearchProvider().loadPostingsWithCounts(params),
-    ).resolves.toEqual({ postings: [], activeCount: 0, yearCount: 0 });
+    ).resolves.toEqual({ postings: [], activeCount: 0 });
     expect(mocks.multiSearch).toHaveBeenCalledOnce();
     error.mockRestore();
   });
@@ -832,12 +820,12 @@ describe("loadPostingsWithCounts multi_search batching", () => {
       const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
       try {
         mocks.multiSearch.mockResolvedValue({
-          results: [postingSlot, { found: 7 }, { found: 11 }],
+          results: [postingSlot],
         });
 
         await expect(
           new TypesenseSearchProvider().loadPostingsWithCounts(params),
-        ).resolves.toEqual({ postings: [], activeCount: 0, yearCount: 0 });
+        ).resolves.toEqual({ postings: [], activeCount: 0 });
         expect(mocks.multiSearch).toHaveBeenCalledOnce();
       } finally {
         error.mockRestore();
@@ -845,7 +833,7 @@ describe("loadPostingsWithCounts multi_search batching", () => {
     },
   );
 
-  it("uses one browser multi_search and preserves ordered result mapping", async () => {
+  it("takes the postings and active total from one browser search", async () => {
     const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
       if (url === "/api/typesense-key") {
@@ -865,7 +853,7 @@ describe("loadPostingsWithCounts multi_search batching", () => {
 
     const result = await new TypesenseBrowserProvider().loadPostingsWithCounts(params);
 
-    expect(result).toMatchObject({ activeCount: 7, yearCount: 11 });
+    expect(result).toMatchObject({ activeCount: 7 });
     expect(result.postings.map((posting) => posting.id)).toEqual([
       freshPosting.document.id,
       freshRole.document.id,
@@ -875,10 +863,8 @@ describe("loadPostingsWithCounts multi_search batching", () => {
     const body = JSON.parse(String(batchCall[1]?.body)) as {
       searches: Array<Record<string, unknown>>;
     };
-    expect(body.searches).toHaveLength(3);
+    expect(body.searches).toHaveLength(1);
     expect(body.searches[0]).toMatchObject({ per_page: 2, page: 1 });
-    expect(body.searches[1]).toMatchObject({ per_page: 0 });
-    expect(body.searches[2]).toMatchObject({ per_page: 0 });
   });
 
   it("rejects a browser batch that contains a per-search error", async () => {
@@ -895,7 +881,7 @@ describe("loadPostingsWithCounts multi_search batching", () => {
           });
         }
         const response = batchResponse();
-        response.results[1] = { found: 0, error: "bad filter" } as never;
+        response.results[0] = { found: 0, error: "bad filter" } as never;
         return Response.json(response);
       }),
     );
@@ -921,7 +907,7 @@ describe("loadPostingsWithCounts multi_search batching", () => {
             });
           }
           return Response.json({
-            results: [postingSlot, { found: 7 }, { found: 11 }],
+            results: [postingSlot],
           });
         }),
       );
@@ -963,9 +949,7 @@ describe.each(["server", "browser"] as const)("%s grouped keyword pages", (trans
     const respond = (collection: string, query: Record<string, unknown>) => {
       if (collection === "company") return { found: 0, hits: [] };
       if (query.group_by === "company_id") return raw;
-      return { found: 30, facet_counts: [{ field_name: "company_id", counts: [
-        { value: "a", count: 12 }, { value: "b", count: 10 }, { value: "c", count: 8 },
-      ] }] };
+      throw new Error("Unexpected posting query");
     };
     mocks.search.mockImplementation(async (collection, query) => respond(collection, query));
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
@@ -992,7 +976,6 @@ describe.each(["server", "browser"] as const)("%s grouped keyword pages", (trans
     expect(result.totalPostings).toBe(37);
     expect(result.nextOffset).toBe(6);
     expect(result.companies.map((c) => c.company.id)).toEqual(["a", "b", "c"]);
-    expect(result.companies.map((c) => c.yearMatches)).toEqual([12, 10, 8]);
     const calls = transport === "server" ? mocks.calls : mocks.browserCalls;
     const grouped = calls.find((call) => call.params.group_by === "company_id")!.params;
     expect(String(grouped.offset)).toBe("3");
@@ -1000,10 +983,7 @@ describe.each(["server", "browser"] as const)("%s grouped keyword pages", (trans
     for (const key of ["facet_by", "facet_strategy", "max_facet_values", "page", "per_page"]) {
       expect(grouped).not.toHaveProperty(key);
     }
-    const year = calls.find((call) => call.params.facet_by === "company_id")!.params;
-    expect(year.facet_strategy).toBe("exhaustive");
-    expect(String(year.filter_by)).not.toContain("is_active");
-    expect(String(year.filter_by)).not.toContain("lookahead");
+    expect(calls.filter((call) => call.collection === "job_posting")).toHaveLength(1);
   });
 
   it.each([[[]], [["a"]], [["a", "b", "c"]]])("stops on a final page despite an overestimated total: %j", async (ids) => {
@@ -1039,20 +1019,10 @@ describe.each(["server", "browser"] as const)("%s grouped keyword pages", (trans
 });
 
 
-describe.each(["server", "browser"] as const)("%s optional yearly counts", (kind) => {
+describe.each(["server", "browser"] as const)("%s active search queries", (kind) => {
   function setup() {
-    let failYearQuery = false;
     const respond = (collection: string, params: Record<string, unknown>) => {
       if (collection === "company") return canonicalBlankCompanyResponse();
-      if (String(params.filter_by).includes("first_seen_at:>")) {
-        if (failYearQuery) throw new Error("unused year query must not execute");
-        return {
-          facet_counts: [{ field_name: "company_id", counts: [
-            { value: "company-a", count: 6000 },
-            { value: "company-b", count: 5000 },
-          ] }],
-        };
-      }
       if (params.group_by === "company_id") {
         return { ...blankCompanyGroupedResponse(), found: 2, found_docs: 9215 };
       }
@@ -1078,36 +1048,26 @@ describe.each(["server", "browser"] as const)("%s optional yearly counts", (kind
     return {
       provider: kind === "server" ? new TypesenseSearchProvider() : new TypesenseBrowserProvider(),
       calls: kind === "server" ? mocks.calls : mocks.browserCalls,
-      failYear: () => { failYearQuery = true; },
     };
   }
 
   it.each(["keyword", "filtered ranking"] as const)(
-    "preserves %s results and removes only the unused yearly query",
+    "returns active %s results using only active posting queries",
     async (path) => {
-      const { provider, calls, failYear } = setup();
+      const { provider, calls } = setup();
       const params = { languages: ["en"], locale: "en", offset: 0, limit: 2 };
-      const run = (includeYearCounts?: boolean) => path === "keyword"
-        ? provider.search({ ...params, keywords: ["engineer"], includeYearCounts })
-        : provider.listTopCompanies({ ...params, includeYearCounts });
-      const full = await run();
-      expect(full.companies.map((c) => c.yearMatches)).toEqual([6000, 5000]);
-      const fullCalls = [...calls];
-      calls.length = 0;
-      failYear();
-      const without = await run(false);
-      expect(without.degraded).toBeUndefined();
-      expect(without.companies.map((c) => c.yearMatches)).toEqual([0, 0]);
-      const visible = (result: typeof full) => ({
-        ...result,
-        companies: result.companies.map(({ yearMatches: _, ...company }) => company),
-      });
-      expect(visible(without)).toEqual(visible(full));
-      expect(without.companies).toHaveLength(2);
-      expect(without.companies[0].company.name).toBe("Advance Auto Parts");
-      expect(calls).toEqual(fullCalls.filter((c) =>
-        !String(c.params.filter_by).includes("first_seen_at:>")));
-      expect(fullCalls).toHaveLength(calls.length + 1);
+      const result = path === "keyword"
+        ? await provider.search({ ...params, keywords: ["engineer"] })
+        : await provider.listTopCompanies(params);
+
+      expect(result.degraded).toBeUndefined();
+      expect(result.companies).toHaveLength(2);
+      expect(result.companies[0].company.name).toBe("Advance Auto Parts");
+      const postingCalls = calls.filter((call) => call.collection === "job_posting");
+      expect(postingCalls.length).toBeGreaterThan(0);
+      for (const { params } of postingCalls) {
+        expect(params.filter_by).toContain("is_active:true");
+      }
     },
   );
 });

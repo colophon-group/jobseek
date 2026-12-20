@@ -227,12 +227,6 @@ msgstr "{count, plural, one {# aktive Stelle} other {# aktive Stellen}}"
 msgid "watchlists.jobList.evaluatedCount"
 msgstr "{count, plural, one {# geprüft} other {# geprüft}}"
 
-#. Locale-formatted postings seen in the last year count
-#. js-lingui-explicit-id
-#: src/components/search/posting-count-labels.tsx
-msgid "common.stats.yearCountWithValue"
-msgstr "{count, plural, one {# im letzten Jahr} other {# im letzten Jahr}}"
-
 #. Number of matching jobs shown in a precisely narrowed watchlist
 #. js-lingui-explicit-id
 #: src/components/watchlist/watchlist-job-list.tsx

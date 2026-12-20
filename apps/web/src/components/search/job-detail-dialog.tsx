@@ -21,7 +21,7 @@ import { useMobileDetailBreakpoint } from "./use-mobile-detail-breakpoint";
 import { InterviewList } from "@/components/my-jobs/interview-list";
 import { reconcileInterviewMutation } from "@/components/my-jobs/reconcile-interview-mutation";
 import { updateJobStatus, getMyJobDetail, addInterview, updateInterview, deleteInterview } from "@/lib/actions/my-jobs";
-import type { ApplicationStatus, InterviewEntry, InterviewType } from "@/lib/actions/my-jobs-types";
+import type { ApplicationStatus, InterviewEntry, InterviewType, MyJobDetail } from "@/lib/actions/my-jobs-types";
 import { usePageActions } from "@/components/providers/SearchStateProvider";
 import { useSalaryDisplay } from "@/components/providers/SalaryDisplayProvider";
 import { timeAgoShort } from "@/lib/time";
@@ -38,21 +38,23 @@ const DETAIL_DESCRIPTION_SKELETON_LINES = [
 
 interface JobDetailPanelProps {
   postingId: string | null;
+  savedJobId?: string;
   onClose: () => void;
   mobile?: boolean;
 }
 
-export function JobDetailPanel({ postingId, onClose, mobile = false }: JobDetailPanelProps) {
+export function JobDetailPanel({ postingId, savedJobId, onClose, mobile = false }: JobDetailPanelProps) {
   const isMobile = useMobileDetailBreakpoint();
   if (postingId == null || isMobile !== mobile) return null;
-  return <JobDetailPanelContent postingId={postingId} onClose={onClose} mobile={mobile} />;
+  return <JobDetailPanelContent postingId={postingId} savedJobId={savedJobId} onClose={onClose} mobile={mobile} />;
 }
 
 function JobDetailPanelContent({
   postingId,
+  savedJobId,
   onClose,
   mobile,
-}: { postingId: string; onClose: () => void; mobile: boolean }) {
+}: { postingId: string; savedJobId?: string; onClose: () => void; mobile: boolean }) {
   const { t } = useLingui();
   const { detail, loading, error, descriptionLoaded } = usePostingDetail(postingId);
   const headingId = useId();
@@ -111,24 +113,69 @@ function JobDetailPanelContent({
       {/* Body */}
       <ScrollFade wrapperClassName="flex-1 min-h-0" className="px-4 py-4">
         {loading && <DetailSkeleton />}
-        {error && (
-          <p role="alert" className="py-12 text-center text-sm text-muted">
-            {error === "not_found" ? (
-              <Trans id="search.detail.notFound" comment="Posting not found message">Posting not found.</Trans>
-            ) : (
-              <Trans id="search.detail.unavailable" comment="Posting detail request failed, for example because of a temporary rate limit or network error">
-                Couldn't load this posting. Please try again later.
-              </Trans>
-            )}
-          </p>
-        )}
+        {error && (savedJobId ? (
+          <SavedJobDetailFallback key={savedJobId} savedJobId={savedJobId} error={error} />
+        ) : (
+          <PostingDetailError error={error} />
+        ))}
         {detail && !loading && <DetailContent detail={detail} descriptionLoaded={descriptionLoaded} />}
       </ScrollFade>
     </div>
   );
 }
 
-function DetailContent({ detail, descriptionLoaded }: { detail: PostingDetail; descriptionLoaded: boolean }) {
+function PostingDetailError({ error }: { error: "not_found" | "unavailable" }) {
+  return (
+    <p role="alert" className="py-12 text-center text-sm text-muted">
+      {error === "not_found" ? (
+        <Trans id="search.detail.notFound" comment="Posting not found message">Posting not found.</Trans>
+      ) : (
+        <Trans id="search.detail.unavailable" comment="Posting detail request failed, for example because of a temporary rate limit or network error">
+          Couldn't load this posting. Please try again later.
+        </Trans>
+      )}
+    </p>
+  );
+}
+
+function SavedJobDetailFallback({
+  savedJobId,
+  error,
+}: { savedJobId: string; error: "not_found" | "unavailable" }) {
+  const [savedJob, setSavedJob] = useState<MyJobDetail | null>();
+
+  useEffect(() => {
+    let cancelled = false;
+    void getMyJobDetail(savedJobId).then(
+      (result) => { if (!cancelled) setSavedJob(result); },
+      () => { if (!cancelled) setSavedJob(null); },
+    );
+    return () => { cancelled = true; };
+  }, [savedJobId]);
+
+  if (savedJob === undefined) return <DetailSkeleton />;
+  if (!savedJob) return <PostingDetailError error={error} />;
+
+  const detail: PostingDetail = {
+    ...savedJob.posting,
+    company: { ...savedJob.company, logo: null },
+    locations: [],
+    technologies: [],
+    employmentType: null,
+    experienceMin: null,
+    experienceMax: null,
+    seniority: null,
+    descriptionHtml: null,
+    descriptionUrl: null,
+  };
+  return <DetailContent detail={detail} descriptionLoaded={false} savedJob={savedJob} />;
+}
+
+function DetailContent({
+  detail,
+  descriptionLoaded,
+  savedJob,
+}: { detail: PostingDetail; descriptionLoaded: boolean; savedJob?: MyJobDetail }) {
   const { company } = detail;
   const lp = useLocalePath();
   const pageActions = usePageActions();
@@ -136,11 +183,11 @@ function DetailContent({ detail, descriptionLoaded }: { detail: PostingDetail; d
   const { t, i18n } = useLingui();
   const filterByPrefix = t({ id: "search.detail.filterByPrefix", comment: "Tooltip prefix for clickable filter pills, followed by the value name", message: "Filter by" });
   const { getStatus, getSavedJobId, setStatus: setTrackingStatus } = useSavedJobs();
-  const trackingStatus = getStatus(detail.id);
-  const savedJobId = getSavedJobId(detail.id);
+  const trackingStatus = getStatus(detail.id) ?? savedJob?.status;
+  const savedJobId = savedJob?.id ?? getSavedJobId(detail.id);
 
-  const [interviews, setInterviews] = useState<InterviewEntry[]>([]);
-  const [interviewsLoaded, setInterviewsLoaded] = useState(false);
+  const [interviews, setInterviews] = useState<InterviewEntry[]>(savedJob?.interviews ?? []);
+  const [interviewsLoaded, setInterviewsLoaded] = useState(Boolean(savedJob));
 
   // Fetch interviews when the posting is saved
   useEffect(() => {

@@ -188,6 +188,54 @@ func (c reconciliationHTTP) unbucketed(ctx context.Context) ([]reconciliationUnb
 }
 
 func (c reconciliationHTTP) deleteIDs(ctx context.Context, ids []string) error {
+	var canonical, opaque []string
+	for _, id := range ids {
+		if parsed, err := reconciliationUUID(id); err == nil && id == parsed {
+			canonical = append(canonical, id)
+		} else {
+			opaque = append(opaque, id)
+		}
+	}
+	const maxDeleteIDs = 100 // Bound the request URL and each server-side batch.
+	for start := 0; start < len(canonical); start += maxDeleteIDs {
+		batch := canonical[start:min(start+maxDeleteIDs, len(canonical))]
+		if err := c.deleteCanonicalBatch(ctx, batch); err != nil {
+			return err
+		}
+	}
+	return c.deleteOpaqueIDs(ctx, opaque)
+}
+
+func (c reconciliationHTTP) deleteCanonicalBatch(ctx context.Context, ids []string) error {
+	response, err := c.request(ctx, http.MethodDelete, "", url.Values{
+		"filter_by":  {"id: [" + strings.Join(ids, ",") + "]"},
+		"batch_size": {fmt.Sprint(len(ids))},
+	})
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("Typesense batch delete returned HTTP %d", response.StatusCode)
+	}
+	const maxAcknowledgement = 1024
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxAcknowledgement+1))
+	if err != nil || len(body) > maxAcknowledgement {
+		return errors.New("invalid Typesense batch delete acknowledgement")
+	}
+	var result struct {
+		Deleted *int `json:"num_deleted"`
+	}
+	// A replay can legitimately find that some or all IDs are already absent.
+	if json.Unmarshal(body, &result) != nil || result.Deleted == nil || *result.Deleted < 0 || *result.Deleted > len(ids) {
+		return errors.New("invalid Typesense batch delete acknowledgement")
+	}
+	return nil
+}
+
+// Unbucketed legacy IDs may contain non-UUID characters. Keep those on the
+// escaped single-ID endpoint so they cannot be interpreted as query syntax.
+func (c reconciliationHTTP) deleteOpaqueIDs(ctx context.Context, ids []string) error {
 	semaphore := make(chan struct{}, 20)
 	var workers sync.WaitGroup
 	var mutex sync.Mutex

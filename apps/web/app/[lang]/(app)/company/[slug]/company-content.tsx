@@ -141,7 +141,6 @@ export function CompanyContent({ locale, slug, initialData }: CompanyContentProp
       company={data.company}
       initialPostings={data.postings}
       initialActiveCount={data.activeCount}
-      initialYearCount={data.yearCount}
       initialTruncated={data.truncated}
       initialKeywords={data.parsed.keywords}
       initialLocations={data.parsed.locations}

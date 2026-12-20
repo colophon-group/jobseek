@@ -38,7 +38,8 @@ The deploy script must:
   helpers must not shadow the deployment root or env path used by error/exit traps;
 - validate required environment before stopping processors;
 - preserve a rollback copy of the env file;
-- pull images and run non-mutating preflights before quiescing processors;
+- require Typesense readiness before arming rollback, and pull images and run
+  non-mutating preflights before quiescing processors;
 - stop workers, browser worker, exporter, and drain before local Postgres
   migrations, Typesense schema patching, or `crawler sync`;
 - record a deterministic runtime-contract digest in the committed release, and

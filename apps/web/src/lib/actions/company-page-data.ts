@@ -29,7 +29,6 @@ export interface CompanyPageData {
   similarCompanies?: SimilarCompaniesPage;
   postings: SearchResultPosting[];
   activeCount: number;
-  yearCount: number;
   truncated?: boolean;
   parsed: ParsedSearchFilters;
   displayCurrency: string;
@@ -131,7 +130,6 @@ export async function fetchCompanyPageData(params: {
     company,
     postings: postingsResult.postings,
     activeCount: postingsResult.activeCount,
-    yearCount: postingsResult.yearCount,
     truncated: postingsResult.truncated,
     parsed,
     displayCurrency,

@@ -3,17 +3,21 @@ package apisniffer
 import (
 	_ "embed"
 	"encoding/json"
-	dom "github.com/colophon-group/jobseek/apps/crawler/go/dom-detail"
 	"html"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
+
+	dom "github.com/colophon-group/jobseek/apps/crawler/go/dom-detail"
 )
 
 type ADPDetailOptions struct {
 	Base, ID, CID, CCID, Locale string
 	Config                      map[string]any `json:"-"`
+	defaultLocations            []string
 }
 
 var adpSafeToken = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
@@ -73,8 +77,43 @@ func ADPDetailRoute(source string, config map[string]any) (ADPDetailOptions, err
 			return out, ErrOptions
 		}
 	}
-	out = ADPDetailOptions{"https://" + u.Host + prefix, id, cid, cc, loc, config}
-	return out, nil
+	defaultLocations, err := adpDefaultLocations(config["defaults"])
+	if err != nil {
+		return out, err
+	}
+	return ADPDetailOptions{
+		Base: "https://" + u.Host + prefix, ID: id, CID: cid, CCID: cc, Locale: loc,
+		Config: config, defaultLocations: defaultLocations,
+	}, nil
+}
+
+func adpDefaultLocations(value any) ([]string, error) {
+	if value == nil {
+		return nil, nil
+	}
+	defaults, ok := value.(map[string]any)
+	if !ok || len(defaults) != 1 {
+		return nil, ErrOptions
+	}
+	raw, ok := defaults["locations"].([]any)
+	if !ok || len(raw) == 0 || len(raw) > 32 {
+		return nil, ErrOptions
+	}
+	locations := make([]string, 0, len(raw))
+	for _, value := range raw {
+		location, ok := value.(string)
+		if !ok || len(location) > 256 || strings.ContainsFunc(location, unicode.IsControl) {
+			return nil, ErrOptions
+		}
+		location = strings.TrimSpace(location)
+		if location == "" {
+			return nil, ErrOptions
+		}
+		if !slices.Contains(locations, location) {
+			locations = append(locations, location)
+		}
+	}
+	return locations, nil
 }
 func (o ADPDetailOptions) query() string {
 	return "cid=" + url.QueryEscape(o.CID) + "&ccId=" + url.QueryEscape(o.CCID) + "&lang=" + url.QueryEscape(o.Locale)
@@ -179,6 +218,12 @@ func ADPDetailFields(d *Document, o ADPDetailOptions, description string) (map[s
 				}
 			}
 		}
+	}
+	// Board defaults apply only to an identified detail response after both
+	// provider location sources are exhausted.
+	itemID, _ := row["itemID"].(string)
+	if len(locs) == 0 && o.ID != "" && itemID == o.ID {
+		locs = append(locs, o.defaultLocations...)
 	}
 	var locations, employment, salary, metadata any
 	if len(locs) > 0 {
