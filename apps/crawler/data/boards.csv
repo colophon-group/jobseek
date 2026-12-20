@@ -8560,6 +8560,7 @@ yotpo,yotpo-greenhouse,https://job-boards.greenhouse.io/yotpo,greenhouse,"{""tok
 you-com,you-com-greenhouse,https://job-boards.greenhouse.io/youcom,greenhouse,"{""token"": ""youcom""}",skip,
 yougov,yougov-greenhouse,https://job-boards.greenhouse.io/yougov,greenhouse,"{""token"": ""yougov""}",skip,
 yousician,yousician-greenhouse,https://job-boards.greenhouse.io/yousician,greenhouse,"{""token"": ""yousician""}",skip,
+youtrip,youtrip-careers,https://apply.workable.com/youtrip/,workable,"{""token"": ""youtrip""}",workable,
 ypsomed,ypsomed-ch-recruiting,https://recruiting.ypsomed.com/search/,rss,"{""preset"": ""successfactors"", ""feed_url"": ""https://recruiting.ypsomed.com/googlefeed.xml"", ""variant"": ""feed""}",skip,
 ypsomed,ypsomed-de-schwerin-softgarden,https://ypsomed12.softgarden.io/de/vacancies,softgarden,"{""slug"": ""ypsomed12""}",json-ld,
 yttp,yttp-join,https://join.com/companies/yttpde,join,"{""slug"": ""yttpde""}",nextdata,"{""path"": ""props.pageProps.initialState.job"", ""fields"": {""title"": ""title"", ""description"": ""description"", ""locations"": ""city.cityName"", ""employment_type"": ""employmentType.googleType"", ""job_location_type"": ""workplaceType"", ""date_posted"": ""createdAt""}}"
