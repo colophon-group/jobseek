@@ -45,7 +45,6 @@ async def generate() -> dict:
         for name in ("location", "occupation", "seniority", "technology")
     }
     counts["company"] = {row["id"]: index for index, row in enumerate(companies)}
-    year = {row["id"]: index + 10 for index, row in enumerate(companies)}
     english = {
         row["location_id"]: row["name"]
         for row in inputs["location_names"]
@@ -103,7 +102,7 @@ async def generate() -> dict:
         patch(
             "src.sync._fetch_facet_counts", side_effect=lambda _client, field: counts[fields[field]]
         ),
-        patch("src.sync._fetch_company_posting_counts", return_value=(counts["company"], year)),
+        patch("src.sync._fetch_company_posting_counts", return_value=counts["company"]),
         patch(
             "src.sync._fetch_typesense_company_ids", return_value={row["id"] for row in companies}
         ),
@@ -124,7 +123,6 @@ async def generate() -> dict:
         "companies": companies,
         "descriptions": descriptions,
         "counts": counts,
-        "year": year,
         "documents": docs,
     }
 

@@ -1,7 +1,8 @@
 # Go Typesense runtime
 
-The posting CDC exporter runs with `--run`; `--refresh-counts` refreshes the
-five taxonomy/company count collections. PostgreSQL owns the posting cursor
+The posting CDC exporter runs with `--run`. It upserts active rows and deletes
+inactive posting IDs before advancing the durable cursor. `--refresh-counts`
+refreshes the five taxonomy/company count collections. PostgreSQL owns the posting cursor
 and exporter owner. `--owner` is read-only; ownership transfers use the
 explicit `--transfer-owner` compare-and-swap under the host mutation lock.
 
@@ -12,15 +13,16 @@ explicit `--transfer-owner` compare-and-swap under the host mutation lock.
 and signal handling. The maintenance workflow invokes Go directly, followed
 by the existing full reconciliation and taxonomy verification steps.
 
-- Uses the same PostgreSQL posting/company query, projection, and Typesense
-  acknowledgement parser as Go CDC. Active and inactive postings are included.
+- Uses the same PostgreSQL posting/company query and acknowledgement contract
+  as Go CDC. It scans both active and inactive rows to acknowledge every
+  position, importing active documents and deleting inactive IDs.
 - Holds the shared PostgreSQL exporter fence from safe-cutoff capture through
   the final cursor save. It does not change the durable exporter owner.
 - Scans `(updated_at, id)` from the beginning below one fixed commit-safe
   cutoff, in batches of 2,000 (`EXPORT_BATCH_LIMIT` may select 1–2,000).
-- Refreshes taxonomy maps every ten minutes. Upserts are idempotent; each batch
-  retries transport, protocol, and per-document failures up to five times with
-  2/4/8/16-second waits. Persistent rejection fails the run.
+- Refreshes taxonomy maps every ten minutes. Upserts and deletes are idempotent.
+  Each write retries transport, protocol, and per-document failures up to five
+  times with 2/4/8/16-second waits. Persistent rejection fails the run.
 - Saves the cursor only after the complete scan is acknowledged. Cancellation
   or failure leaves the prior cursor available for CDC/retry; a successful
   scan never rewinds it. Empty initial indexes do not create a synthetic cursor.
@@ -53,7 +55,8 @@ cycle, and `--repair --full --fresh-cycle` establishes a new complete proof.
 - Retains the existing PostgreSQL reconciliation lock, 256-partition state,
   run ledger, exporter cursor fence, and interrupted-run recovery. It never
   advances the posting CDC cursor or changes its owner.
-- Compares IDs, active state, and the existing user-visible payload fields.
+- Compares active canonical postings with all remote postings. This includes
+  active state and the existing user-visible payload fields.
   Signed 64-bit candidate-order words remain exact. Positional arrays retain
   their order; locale and occupation ancestor arrays are compared as multisets.
 - Streams UTF-8 JSONL with a 1 MiB record bound. Transient or truncated exports
@@ -62,10 +65,13 @@ cycle, and `--repair --full --fresh-cycle` establishes a new complete proof.
 - Repairs frozen candidates under the exporter fence, rereads local rows,
   verifies index output, and proves source stability. It allows two candidate
   repair attempts and three partition attempts before retaining the failed checkpoint.
-  Deletes are bounded to 20 concurrent requests and finish before fence release.
+  Deletes batch canonical UUIDs in sets of up to 100. Legacy opaque IDs use at
+  most 20 concurrent individual requests, which finish before fence release.
 - Final legacy bucket cleanup also holds the exporter fence, refuses to delete
-  any candidate present locally, and requires a second complete export before
-  setting the durable bootstrap flag.
+  any candidate with an active canonical posting, and requires a second
+  complete export before setting the durable bootstrap flag. A fresh full
+  repair repeats this verification and records that it used active-only
+  authority when the archive migration is available.
 - `--candidate-order-benchmark-sha256` retains the readiness receipt format and
   rereads the successful durable ledger before emitting it. SIGTERM/SIGINT
   records an interrupted run and exits nonzero; wrappers retain their existing
@@ -148,8 +154,9 @@ dead-letter lifecycle reporting and recovery use the Go commands below.
 
 Go reads one static authority snapshot for all five collections, including
 full localized company details. It preserves producer strings and unordered
-alias semantics. All active/year counts use the existing Typesense facet
-filters; local taxonomy count queries remain bootstrap fallbacks. This also
+alias semantics. Active counts use the existing Typesense facet filters.
+The legacy company year field is set to zero for schema compatibility.
+Local taxonomy count queries remain bootstrap fallbacks. This also
 avoids the initial seniority/technology PostgreSQL posting scans during normal
 operation: the final published values match the existing count-refresh stage.
 A final Go count refresh and typeahead invalidation preserve freshness.
@@ -219,6 +226,63 @@ the legacy raw-ID lookup is insufficient retirement evidence for mutation.
 `testdata/deadletter_fixture.json` is the retained Python oracle; regenerate
 from `apps/crawler` with `PYTHONPATH=. python
 go/typesense-exporter/testdata/generate_deadletter_fixture.py`.
+
+## Registry board-disable check
+
+`go-typesense-exporter --sync-registry` disables every enabled board whose URL
+is absent from `boards.csv`; a board whose slug is realigned to a new CSV URL
+stays enabled. Before a sync, both publication paths run
+`go-typesense-exporter --sync-registry --check-board-disables` with the CSVs
+the sync will apply:
+
+- `sync-data` (`scripts/crawler-csv-sync-host.sh`) runs it with the active
+  crawler image and the candidate CSVs mounted read-only, under the mutation
+  lock, before it writes the publication journal.
+- The crawler deploy (`apps/crawler/deploy.sh`) pulls the new image, extracts
+  and verifies its CSV tree as the forward data snapshot, and runs the image
+  with that snapshot mounted read-only at `/app/data`, before it arms rollback,
+  recovers or bootstraps CSV data, opens the maintenance window, stops writers
+  or migrates. A refused or failed check removes the snapshot on exit.
+
+The check opens a read-only session (`default_transaction_read_only=on`) and
+counts, in one read-only repeatable-read transaction, the enabled boards the
+sync would disable. It runs no DDL and writes nothing. It logs
+`sync.registry.board_disable_check` with `enabled_boards`, `board_disables`,
+`limit`, `allowance` and `refused`, and exits with status 65 when the count is
+above the limit: max(25, 1% of enabled boards), or the operator allowance if
+that is higher.
+
+Flags, accepted only with `--check-board-disables`:
+`--allow-board-disables N` raises the limit to N for this run;
+`--refusal-dispatch COMMAND` names the command that reruns the publication.
+A binary without the check rejects the flag with a usage error, so a caller
+fails closed. The sync's `sync.registry.local_committed` event reports the
+rows the disable statement changed as `boards_disabled`.
+
+### When a sync is refused
+
+A refusal means the publication stopped before any registry, Redis or
+Typesense write: `sync-data` wrote no journal and discarded its candidate
+generation; the deploy armed, stopped and migrated nothing. The error names
+the count, the limit, up to ten affected board URLs and the exact dispatch
+that applies the change anyway. Check the listed boards first; if the removal
+is intended, run the named dispatch.
+
+For a CSV-only push (the `sync-data` publication):
+
+```bash
+gh workflow run sync-data.yml -R colophon-group/jobseek -f revision=<sha> -f allow_board_disables=<count>
+```
+
+For a push that changes the crawler runtime, the deploy applies the CSVs:
+
+```bash
+gh workflow run deploy-crawler-browser.yml -R colophon-group/jobseek --ref main -f allow_board_disables=<count>
+```
+
+The allowance is a ceiling for that run: the sync proceeds when it would
+disable at most that many boards. Deploy rollbacks and publication recovery
+re-apply an earlier generation and do not run the check.
 
 ## Expired-lease recovery loop
 

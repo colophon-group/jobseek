@@ -34,7 +34,6 @@ from src.sync import (
     _load_companies,
     _location_lookup_index_is_exact,
     _monitor_config_fingerprint,
-    _one_year_ago_epoch,
     _require_installed_sync_data_mount,
     _sync_typesense_python_reference,
     _ts_bulk_upsert,
@@ -2122,35 +2121,20 @@ class TestFetchFacetCounts:
         with pytest.raises(RuntimeError, match="facet response"):
             _fetch_facet_counts(client, "location_ids")
 
-    def test_company_counts_use_active_and_flow_filters(self):
+    def test_company_counts_request_only_active_postings(self):
         client = MagicMock()
+        search = client.collections["job_posting"].documents.search
+        search.return_value = {
+            "facet_counts": [
+                {"field_name": "company_id", "counts": [{"value": "co-active", "count": 12}]}
+            ]
+        }
 
-        def _search(params):
-            if params["filter_by"] == "is_active:true && has_content:!=false":
-                counts = [{"value": "co-active", "count": 12}]
-            else:
-                counts = [{"value": "co-year", "count": 34}]
-            return {"facet_counts": [{"field_name": "company_id", "counts": counts}]}
-
-        client.collections["job_posting"].documents.search.side_effect = _search
-        now = datetime(2024, 2, 29, 12, tzinfo=UTC)
-
-        active, year = _fetch_company_posting_counts(client, now)
-
-        assert active == {"co-active": 12}
-        assert year == {"co-year": 34}
-        params = [
-            call.args[0]
-            for call in client.collections["job_posting"].documents.search.call_args_list
-        ]
-        assert params[0]["facet_by"] == "company_id"
-        assert params[0]["filter_by"] == "is_active:true && has_content:!=false"
-        assert params[1]["facet_by"] == "company_id"
-        assert params[1]["filter_by"] == (
-            "has_content:!=false && first_seen_at:>"
-            f"{int(datetime(2023, 2, 28, 12, tzinfo=UTC).timestamp())}"
-        )
-        assert _one_year_ago_epoch(now) == int(datetime(2023, 2, 28, 12, tzinfo=UTC).timestamp())
+        assert _fetch_company_posting_counts(client) == {"co-active": 12}
+        search.assert_called_once()
+        params = search.call_args.args[0]
+        assert params["facet_by"] == "company_id"
+        assert params["filter_by"] == "is_active:true && has_content:!=false"
 
 
 def _count_refresh_target_rows() -> list[dict[str, str]]:
@@ -2606,24 +2590,22 @@ class TestRefreshTypesenseCounts:
             for call in client.collections["job_posting"].documents.search.call_args_list
             if call.args[0].get("facet_by") == "company_id"
         ]
-        assert len(company_params) == 2
+        assert len(company_params) == 1
         assert company_params[0]["filter_by"] == "is_active:true && has_content:!=false"
-        assert company_params[1]["filter_by"].startswith("has_content:!=false && first_seen_at:>")
-        assert "is_active" not in company_params[1]["filter_by"]
 
         company_docs = next((docs for c, docs in captured_upserts if c == "company"), [])
         by_id = {d["id"]: d for d in company_docs}
         assert by_id["co-mcdonalds"]["active_posting_count"] == 44161
-        assert by_id["co-mcdonalds"]["year_posting_count"] == 55026
+        assert by_id["co-mcdonalds"]["year_posting_count"] == 0
         assert by_id["co-accenture"]["active_posting_count"] == 52273
-        assert by_id["co-accenture"]["year_posting_count"] == 81971
+        assert by_id["co-accenture"]["year_posting_count"] == 0
         assert by_id["co-zero"] == {
             "id": "co-zero",
             "active_posting_count": 0,
             "year_posting_count": 0,
         }
 
-    async def test_active_and_year_company_zero_transitions_are_independent(self):
+    async def test_refresh_clears_legacy_company_counts(self):
         local_conn = _count_refresh_connection()
         client = MagicMock()
 
@@ -2656,7 +2638,7 @@ class TestRefreshTypesenseCounts:
         assert by_id["co-accenture"] == {
             "id": "co-accenture",
             "active_posting_count": 0,
-            "year_posting_count": 8,
+            "year_posting_count": 0,
         }
         assert by_id["co-zero"] == {
             "id": "co-zero",
@@ -2878,7 +2860,7 @@ class TestSyncCompaniesTypesense:
         company_docs = next((docs for c, docs in captured_upserts if c == "company"), [])
         by_id = {d["id"]: d for d in company_docs}
         assert by_id["co-microsoft"]["active_posting_count"] == 1428
-        assert by_id["co-microsoft"]["year_posting_count"] == 9000
+        assert by_id["co-microsoft"]["year_posting_count"] == 0
         assert by_id["co-empty"]["active_posting_count"] == 0
         assert by_id["co-empty"]["year_posting_count"] == 0
 
@@ -2891,7 +2873,7 @@ class TestSyncCompaniesTypesense:
             {"success": True},
         ]
 
-        with patch("src.sync._fetch_company_posting_counts", return_value=({}, {})):
+        with patch("src.sync._fetch_company_posting_counts", return_value={}):
             await sync_companies_typesense(local_conn, client)
 
         assert remote_ids == set(local_ids)
@@ -2916,7 +2898,7 @@ class TestSyncCompaniesTypesense:
 
         with (
             patch("src.sync._load_companies") as csv_authority,
-            patch("src.sync._fetch_company_posting_counts", return_value=({}, {})),
+            patch("src.sync._fetch_company_posting_counts", return_value={}),
             patch("src.sync._ts_bulk_upsert") as upsert,
         ):
             await sync_companies_typesense(local_conn, client)
@@ -2940,7 +2922,7 @@ class TestSyncCompaniesTypesense:
         )
 
         with (
-            patch("src.sync._fetch_company_posting_counts", return_value=({}, {})),
+            patch("src.sync._fetch_company_posting_counts", return_value={}),
             patch("src.sync._ts_bulk_upsert"),
             pytest.raises(RuntimeError, match="safety budget"),
         ):
@@ -2958,7 +2940,7 @@ class TestSyncCompaniesTypesense:
         )
 
         with (
-            patch("src.sync._fetch_company_posting_counts", return_value=({}, {})),
+            patch("src.sync._fetch_company_posting_counts", return_value={}),
             patch("src.sync._ts_bulk_upsert"),
             pytest.raises(RuntimeError, match="missing expected"),
         ):
@@ -3005,7 +2987,7 @@ class TestSyncCompaniesTypesense:
         collection.documents.search.side_effect = _broken_search
         with (
             patch("src.sync._TYPESENSE_COMPANY_ID_PAGE_SIZE", 2),
-            patch("src.sync._fetch_company_posting_counts", return_value=({}, {})),
+            patch("src.sync._fetch_company_posting_counts", return_value={}),
             patch("src.sync._ts_bulk_upsert"),
             pytest.raises(RuntimeError, match="Typesense company"),
         ):
@@ -3044,7 +3026,7 @@ class TestSyncCompaniesTypesense:
         ]
 
         with (
-            patch("src.sync._fetch_company_posting_counts", return_value=({}, {})),
+            patch("src.sync._fetch_company_posting_counts", return_value={}),
             pytest.raises(RuntimeError, match="bulk import"),
         ):
             await sync_companies_typesense(local_conn, client)
@@ -3080,7 +3062,7 @@ class TestSyncCompaniesTypesense:
         collection.documents.import_.return_value = acknowledgement
 
         with (
-            patch("src.sync._fetch_company_posting_counts", return_value=({}, {})),
+            patch("src.sync._fetch_company_posting_counts", return_value={}),
             pytest.raises(RuntimeError, match="acknowledgement was invalid"),
         ):
             await sync_companies_typesense(local_conn, client)
@@ -3099,7 +3081,7 @@ class TestSyncCompaniesTypesense:
         collection.documents.import_.return_value = [{"success": True}]
 
         with (
-            patch("src.sync._fetch_company_posting_counts", return_value=({}, {})),
+            patch("src.sync._fetch_company_posting_counts", return_value={}),
             pytest.raises(RuntimeError, match="acknowledgement was invalid"),
         ):
             await sync_companies_typesense(local_conn, client)
@@ -3129,7 +3111,7 @@ class TestSyncCompaniesTypesense:
         )
 
         with (
-            patch("src.sync._fetch_company_posting_counts", return_value=({}, {})),
+            patch("src.sync._fetch_company_posting_counts", return_value={}),
             patch("src.sync._ts_bulk_upsert"),
             pytest.raises(RuntimeError, match="prune deletion failed") as exc_info,
         ):
@@ -3149,7 +3131,7 @@ class TestSyncCompaniesTypesense:
         )
 
         with (
-            patch("src.sync._fetch_company_posting_counts", return_value=({}, {})),
+            patch("src.sync._fetch_company_posting_counts", return_value={}),
             patch("src.sync._ts_bulk_upsert"),
             pytest.raises(RuntimeError, match="did not converge"),
         ):

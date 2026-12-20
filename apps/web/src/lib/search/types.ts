@@ -62,8 +62,6 @@ export interface SearchResultPosting {
 export interface SearchResultCompany {
   company: { id: string; name: string; slug: string; icon: string | null };
   activeMatches: number;
-  /** May be zero when year-count queries are skipped; callers must omit it. */
-  yearMatches: number;
   postings: SearchResultPosting[];
 }
 
@@ -123,19 +121,14 @@ export interface ExperienceBucket {
   count: number;
 }
 
-export interface SearchEnrichment {
-  /** Defaults to true. False skips yearly display counts, not active eligibility. */
-  includeYearCounts?: boolean;
-}
-
 export interface SearchProvider {
-  search(params: SearchFilters & SearchEnrichment & {
+  search(params: SearchFilters & {
     keywords: string[];
     offset: number;
     limit: number;
   }): Promise<SearchResponse>;
 
-  listTopCompanies(params: SearchFilters & SearchEnrichment & {
+  listTopCompanies(params: SearchFilters & {
     offset: number;
     limit: number;
   }): Promise<SearchResponse>;
@@ -152,7 +145,7 @@ export interface SearchProvider {
     keywords: string[];
     offset: number;
     limit: number;
-  }): Promise<{ postings: SearchResultPosting[]; activeCount: number; yearCount: number }>;
+  }): Promise<{ postings: SearchResultPosting[]; activeCount: number }>;
 
   getSalaryHistogram(filters?: HistogramFilters): Promise<SalaryBucket[]>;
 

@@ -88,3 +88,50 @@ func TestFifthProviderFieldsMatchActualPython(t *testing.T) {
 		})
 	}
 }
+
+func TestADPDetailLocationDefaultsRequireMatchingPostingIdentity(t *testing.T) {
+	const source = "https://workforcenow.adp.com/mascsr/default/mdf/recruitment/recruitment.html?cid=01234567-89ab-cdef-0123-456789abcdef&ccId=19000101_000001&lang=en_US&jobId=123_1"
+	options := map[string]any{
+		"defaults":               map[string]any{"locations": []any{"New York, NY, US"}},
+		"title_location_pattern": ` - (?P<location>[^-]+)$`,
+	}
+	route, err := ADPDetailRoute(source, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, payload string
+		want          any
+	}{
+		{"structured", `{"itemID":"123_1","requisitionTitle":"Engineer - Boston","requisitionLocations":[{"nameCode":{"shortName":"Chicago"}}]}`, []string{"Chicago"}},
+		{"title", `{"itemID":"123_1","requisitionTitle":"Engineer - Boston"}`, []string{"Boston"}},
+		{"matched fallback", `{"itemID":"123_1","requisitionTitle":"Engineer","requisitionLocations":[]}`, []string{"New York, NY, US"}},
+		{"mismatched item ID", `{"itemID":"124_1","requisitionTitle":"Engineer"}`, nil},
+		{"missing item ID", `{"requisitionTitle":"Engineer"}`, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := Decode([]byte(tc.payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields, err := ADPDetailFields(doc, route, "<p>Engineer</p>")
+			if err != nil || !reflect.DeepEqual(fields["locations"], tc.want) {
+				t.Fatalf("locations = %v, want %v, error = %v", fields["locations"], tc.want, err)
+			}
+		})
+	}
+	for _, invalid := range []any{
+		map[string]any{"title": "Engineer"},
+		map[string]any{"locations": []any{}},
+		map[string]any{"locations": []any{"  "}},
+		map[string]any{"locations": []any{false}},
+		map[string]any{"locations": []any{"New\nYork"}},
+		map[string]any{"locations": []any{strings.Repeat("a", 257)}},
+		map[string]any{"locations": make([]any, 33)},
+	} {
+		if _, err := ADPDetailRoute(source, map[string]any{"defaults": invalid}); err == nil {
+			t.Errorf("accepted invalid location defaults: %v", invalid)
+		}
+	}
+}

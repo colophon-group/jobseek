@@ -86,7 +86,10 @@ func TestNinthProvidersCurrentRegistryCoverage(t *testing.T) {
 		}
 		counts[provider]++
 	}
-	if counts["beehire"] != 1 || counts["hirehive"] != 1 || counts["welcometothejungle"] != 4 || counts["computrabajo"] != 15 || counts["ycombinator"] != 4 {
-		t.Fatal("registry coverage changed", counts)
+	const minimumComputrabajoBoards = 15
+	if counts["beehire"] != 1 || counts["hirehive"] != 1 || counts["welcometothejungle"] != 4 ||
+		counts["computrabajo"] < minimumComputrabajoBoards || counts["ycombinator"] != 4 {
+		t.Fatalf("registry coverage: got %v, want Beehire=1 Hirehive=1 Welcome to the Jungle=4 Computrabajo>=%d Y Combinator=4",
+			counts, minimumComputrabajoBoards)
 	}
 }

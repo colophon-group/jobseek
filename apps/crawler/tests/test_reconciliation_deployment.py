@@ -277,20 +277,39 @@ def test_install_and_workflow_preserve_rollback_and_privilege_boundary() -> None
         assert matching and all("@v" not in line for line in matching)
 
 
+def _exact_revision_dispatch_gate(maintenance: str, variable: str) -> re.Match[str]:
+    predicates = {
+        f'"${variable}" == backfill-typesense',
+        f'"${variable}" == verify-typesense-taxonomies',
+        f'"${variable}" == *-removed-board-postings',
+    }
+    gate = next(
+        (
+            match
+            for match in re.finditer(r"^ *if \[\[ (.+) \]\]; then$", maintenance, re.MULTILINE)
+            if set(match.group(1).split(" || ")) == predicates
+        ),
+        None,
+    )
+    assert gate is not None, f"Missing exact-revision gate for ${variable}"
+    return gate
+
+
 def test_exact_revision_dispatches_attest_the_live_deployment() -> None:
     maintenance = MAINTENANCE.read_text(encoding="utf-8")
 
-    assert "- verify-typesense-taxonomies" in maintenance
+    for task in (
+        "backfill-typesense",
+        "verify-typesense-taxonomies",
+        "inspect-removed-board-postings",
+        "repair-removed-board-postings",
+    ):
+        assert f"- {task}" in maintenance
     assert "expected_crawler_revision:" in maintenance
     assert "^[0-9a-f]{40}$" in maintenance
-    assert (
-        'if [[ "$task" == backfill-typesense || '
-        '"$task" == verify-typesense-taxonomies ]]' in maintenance
-    )
-    assert (
-        'if [[ "$TASK" == backfill-typesense || '
-        '"$TASK" == verify-typesense-taxonomies ]]' in maintenance
-    )
+    resolve_gate = _exact_revision_dispatch_gate(maintenance, "task")
+    live_gate = _exact_revision_dispatch_gate(maintenance, "TASK")
+    assert resolve_gate.start() < live_gate.start()
     assert "EXPECTED_CRAWLER_REVISION: ${{ steps.task.outputs.expected_revision }}" in maintenance
     assert "read_exact_env JOBSEEK_DEPLOY_REVISION" in maintenance
     assert '[[ "$active_revision" == "$EXPECTED_CRAWLER_REVISION" ]]' in maintenance
@@ -299,21 +318,35 @@ def test_exact_revision_dispatches_attest_the_live_deployment() -> None:
     assert "com.docker.compose.service=exporter" in maintenance
     assert "Live exporter image does not match the active crawler digest" in maintenance
     assert "Live exporter still has a relational mirror credential" in maintenance
+    assert 'verify_removed_board_release "$release" "$active_revision" "$image"' in maintenance
 
 
 def test_taxonomy_verification_dispatch_does_not_backfill_or_reconcile() -> None:
     maintenance = MAINTENANCE.read_text(encoding="utf-8")
 
-    branch_start = maintenance.index('elif [[ "$TASK" == verify-typesense-taxonomies ]]')
-    branch_end = maintenance.index("              fi", branch_start)
-    branch = maintenance[branch_start:branch_end]
-
-    assert branch.count("operation_command=(go-typesense-exporter --verify-taxonomies)") == 1
-    assert "--backfill" not in branch
-    assert "--reconcile" not in branch
+    branch = re.search(
+        r'^(?P<indent> +)elif \[\[ "\$TASK" == verify-typesense-taxonomies \]\]; then\n'
+        r"(?P<body>.*?)(?=^(?P=indent)(?:elif |else|fi\b))",
+        maintenance,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert branch is not None
+    body = branch.group("body")
+    assert body.count("operation_command=(go-typesense-exporter --verify-taxonomies)") == 1
+    for command in ("--backfill", "--reconcile", "--sweep-removed-board-postings"):
+        assert command not in body
     assert "LOCAL_DATABASE_URL" in maintenance
     assert "TYPESENSE_OPERATIONS_KEY" in maintenance
-    assert "verify-typesense-taxonomies)-'" in maintenance
+
+    orphan_guard = re.search(r"grep -Eq '\^crawler-\(([^)]+)\)-'", maintenance)
+    assert orphan_guard is not None
+    assert set(orphan_guard.group(1).split("|")) >= {
+        "backfill-typesense",
+        "refresh-typesense",
+        "verify-typesense-taxonomies",
+        "inspect-removed-board-postings",
+        "repair-removed-board-postings",
+    }
 
 
 def test_backfill_proof_is_one_locked_fail_closed_chain() -> None:
@@ -387,10 +420,14 @@ def test_scheduled_refresh_resolves_the_committed_digest_before_dispatch() -> No
     maintenance = MAINTENANCE.read_text(encoding="utf-8")
 
     image_ref = maintenance.index('image="$(read_exact_env CRAWLER_IMAGE_REF)"')
-    exact_revision_gate = maintenance.index(
-        'if [[ "$TASK" == backfill-typesense || "$TASK" == verify-typesense-taxonomies ]]'
+    exact_revision_gate = _exact_revision_dispatch_gate(maintenance, "TASK")
+    dispatch = re.search(
+        r'^ +"\$image" \\' r'\n +"\$\{operation_command\[@\]\}"',
+        maintenance,
+        re.MULTILINE,
     )
-    image = maintenance.index('                "$image" \\')
+    assert dispatch is not None
 
-    assert image_ref < exact_revision_gate < image
+    assert image_ref < exact_revision_gate.start() < dispatch.start()
+    assert "operation_command=(go-typesense-exporter --refresh-counts)" in maintenance
     assert "jobseek-crawler@sha256:[0-9a-f]{64}" in maintenance

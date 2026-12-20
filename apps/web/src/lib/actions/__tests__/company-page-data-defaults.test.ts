@@ -82,12 +82,12 @@ beforeEach(() => {
   mocks.getCompanyPostingsAnonymous.mockResolvedValue({
     postings: [],
     activeCount: 0,
-    yearCount: 0,
+
   });
   mocks.getCompanyPostings.mockResolvedValue({
     postings: [],
     activeCount: 0,
-    yearCount: 0,
+
   });
   mocks.getSimilarCompanies.mockResolvedValue({
     companies: [

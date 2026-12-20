@@ -40,8 +40,6 @@ const RETIRED_PUBLIC_SERVICE_READERS = [
 
 const SERVER_INTERNAL_SERVICE_READERS = [
   "getWatchlistMatchingCompanyCount",
-  "getWatchlistPostingDisplayCounts",
-  "getWatchlistPostingYearCount",
   "getWatchlistPostings",
   "getOwnedWatchlistById",
   "getOwnedWatchlistByLegacyPath",

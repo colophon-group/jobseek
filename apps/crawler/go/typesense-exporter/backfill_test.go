@@ -44,19 +44,19 @@ func (f *backfillFixture) Cutoff(context.Context) (time.Time, error) {
 	f.requireFence()
 	return f.cutoff, nil
 }
-func (f *backfillFixture) Documents(_ context.Context, after cursor, cutoff time.Time) ([]map[string]any, cursor, error) {
+func (f *backfillFixture) Documents(_ context.Context, after cursor, cutoff time.Time) (postingBatch, cursor, error) {
 	f.requireFence()
 	f.seenAfter = append(f.seenAfter, after)
 	f.seenCutoff = append(f.seenCutoff, cutoff)
 	if f.failRead {
-		return nil, after, errors.New("source unavailable")
+		return postingBatch{}, after, errors.New("source unavailable")
 	}
 	if f.index == len(f.positions) {
-		return nil, after, nil
+		return postingBatch{}, after, nil
 	}
 	next := f.positions[f.index]
 	f.index++
-	return []map[string]any{{"id": next.ID}}, next, nil
+	return postingBatch{Active: []map[string]any{{"id": next.ID}}}, next, nil
 }
 func (f *backfillFixture) Save(_ context.Context, position cursor) error {
 	f.requireFence()
@@ -80,12 +80,12 @@ func newBackfillFixture(t *testing.T) *backfillFixture {
 func TestBackfillKeepsFixedCutoffAndFenceUntilAcknowledgedSave(t *testing.T) {
 	f := newBackfillFixture(t)
 	var written []string
-	total, err := backfill(context.Background(), f, func(_ context.Context, docs []map[string]any) error {
+	total, err := backfill(context.Background(), f, func(_ context.Context, batch postingBatch) error {
 		f.requireFence()
 		if len(f.saved) != 0 {
 			t.Fatal("saved cursor before finishing all batches")
 		}
-		written = append(written, docs[0]["id"].(string))
+		written = append(written, batch.Active[0]["id"].(string))
 		return nil
 	})
 	if err != nil || total != 2 || f.fenced || len(f.saved) != 1 || f.saved[0] != f.positions[1] {
@@ -105,8 +105,8 @@ func TestBackfillKeepsFixedCutoffAndFenceUntilAcknowledgedSave(t *testing.T) {
 func TestBackfillFailureLeavesCursorAndReplayCoversAcknowledgedPrefix(t *testing.T) {
 	f := newBackfillFixture(t)
 	var written []string
-	write := func(_ context.Context, docs []map[string]any) error {
-		written = append(written, docs[0]["id"].(string))
+	write := func(_ context.Context, batch postingBatch) error {
+		written = append(written, batch.Active[0]["id"].(string))
 		if len(written) == 2 {
 			return errors.New("lost acknowledgement after downstream write")
 		}
@@ -148,7 +148,7 @@ func TestBackfillDoesNotRewindCursorOrSaveAfterInvalidRead(t *testing.T) {
 				cancel()
 				wantError = true
 			}
-			_, err := backfill(ctx, f, func(context.Context, []map[string]any) error { return nil })
+			_, err := backfill(ctx, f, func(context.Context, postingBatch) error { return nil })
 			if (err != nil) != wantError {
 				t.Fatalf("error=%v wanted error=%v", err, wantError)
 			}
@@ -182,7 +182,8 @@ func TestBackfillImportRetriesAcknowledgementFailuresAndAbortsPoison(t *testing.
 				}
 			}))
 			defer server.Close()
-			err := importBackfillBatch(context.Background(), server.Client(), server.URL, "key", []map[string]any{{"id": "one"}}, 0)
+			index := reconciliationHTTP{BaseURL: server.URL, Client: server.Client(), Key: "key"}
+			err := writeBackfillBatch(context.Background(), index, postingBatch{Active: []map[string]any{{"id": "one"}}}, 0)
 			wantAttempts := 3
 			if poison {
 				wantAttempts = 5

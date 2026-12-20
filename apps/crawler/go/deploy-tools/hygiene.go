@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,8 @@ type hygieneFinding struct {
 }
 
 type hygieneCommand func(context.Context, string, ...string) ([]byte, error)
+
+var narrowedWorkerImage = regexp.MustCompile(`^node:24-alpine@sha256:[a-f0-9]{64}$`)
 
 type hygieneOutput struct{ bytes.Buffer }
 
@@ -98,6 +101,9 @@ func inspectHostHygiene(ctx context.Context, command hygieneCommand, now time.Ti
 				name = shortID
 			}
 			image := container.Config.Image
+			if name == "jobseek-narrowed-worker" && isManagedNarrowedWorker(ctx, command, image) {
+				continue
+			}
 			if image == "" {
 				image = "unknown"
 			}
@@ -120,12 +126,7 @@ func inspectHostHygiene(ctx context.Context, command hygieneCommand, now time.Ti
 		if err != nil {
 			return nil, err
 		}
-		properties := map[string]string{}
-		for _, property := range strings.Split(string(body), "\n") {
-			if key, value, ok := strings.Cut(property, "="); ok {
-				properties[key] = value
-			}
-		}
+		properties := systemdProperties(body)
 		fragment := properties["FragmentPath"]
 		if !strings.HasPrefix(fragment, "/run/systemd/transient/") {
 			continue
@@ -145,6 +146,44 @@ func inspectHostHygiene(ctx context.Context, command hygieneCommand, now time.Ti
 		}
 	}
 	return findings, nil
+}
+
+func systemdProperties(body []byte) map[string]string {
+	properties := map[string]string{}
+	for _, property := range strings.Split(string(body), "\n") {
+		if key, value, ok := strings.Cut(property, "="); ok {
+			properties[key] = value
+		}
+	}
+	return properties
+}
+
+func isManagedNarrowedWorker(ctx context.Context, command hygieneCommand, image string) bool {
+	if !narrowedWorkerImage.MatchString(image) {
+		return false
+	}
+	const unit = "jobseek-ai-filter-refresh.service"
+	body, err := command(ctx, "systemctl", "show", unit,
+		"--property=ActiveState", "--property=SubState", "--property=FragmentPath", "--property=MainPID", "--no-pager")
+	if err != nil {
+		return false
+	}
+	properties := systemdProperties(body)
+	pid, err := strconv.Atoi(properties["MainPID"])
+	if err != nil || pid <= 1 || properties["ActiveState"] != "active" || properties["SubState"] != "running" ||
+		properties["FragmentPath"] != "/etc/systemd/system/"+unit {
+		return false
+	}
+	// The launcher execs the attached Docker client. Its arguments attest which
+	// container the live unit owns. Keep the raw process information private.
+	body, err = command(ctx, "cat", fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return false
+	}
+	args := string(body)
+	return strings.HasPrefix(args, "/usr/bin/docker\x00run\x00") &&
+		strings.Contains(args, "\x00--name\x00jobseek-narrowed-worker\x00") &&
+		strings.HasSuffix(args, "\x00"+image+"\x00node\x00/app/worker.mjs\x00")
 }
 
 // Match shlex.quote for the advisory text; no cleanup command is executed.

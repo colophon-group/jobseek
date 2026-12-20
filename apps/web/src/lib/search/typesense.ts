@@ -6,13 +6,12 @@ import type {
   SearchResponseFacetCountSchema,
 } from "typesense/lib/Typesense/Documents";
 import { getSearchClient } from "./typesense-client";
-import { buildFilterString, POSTING_BASE_FILTER, POSTING_FLOW_FILTER } from "./typesense-filters";
+import { buildFilterString, POSTING_BASE_FILTER } from "./typesense-filters";
 import { withTypesenseRetry } from "./typesense-retry";
 import { groupedPageRequest, readGroupedPage } from "./typesense-grouped-page";
 import type {
   PostingLocation,
   SearchFilters,
-  SearchEnrichment,
   SearchProvider,
   SearchResponse,
   SearchResultCompany,
@@ -148,7 +147,6 @@ function mapHitsToPostingsByFreshness(
 function mapGroupedHits(
   groupedHits: GroupedHit[],
   totalCompanies: number,
-  yearCountMap: Map<string, number>,
   companyMap: Map<string, TypesenseCompanyDocument>,
   filteredLocationIds?: number[],
 ): SearchResponse {
@@ -170,7 +168,6 @@ function mapGroupedHits(
       return {
         company,
         activeMatches: group.found ?? 0,
-        yearMatches: yearCountMap.get(companyId) ?? 0,
         postings: group.hits.map((hit: JobPostingHit) =>
           mapHitToPosting(hit, filteredLocationIds),
         ),
@@ -218,49 +215,6 @@ async function fetchCompaniesById(
   }
 }
 
-/**
- * Compute filtered year counts via facet on job_posting.
- * Counts postings from the past year matching the same filters as the main query.
- */
-async function fetchYearCountsFiltered(
-  companyIds: string[],
-  filterStr: string,
-  q: string,
-): Promise<Map<string, number>> {
-  if (companyIds.length === 0) return new Map();
-
-  const client = getSearchClient();
-  const yearFilter = `${POSTING_FLOW_FILTER} && first_seen_at:>${oneYearAgoUnix()} && company_id:[${companyIds.join(",")}]${filterStr ? " && " + filterStr : ""}`;
-
-  const result: TsSearchResponse<JobPostingDoc> = await measureSearchStage("year_counts", () => withTypesenseRetry(
-    () =>
-      client
-        .collections<JobPostingDoc>("job_posting")
-        .documents()
-        .search({
-          q,
-          query_by: "title",
-          filter_by: yearFilter,
-          facet_by: "company_id",
-          facet_strategy: "exhaustive",
-          max_facet_values: companyIds.length,
-          per_page: 0,
-        }),
-    { label: "yearCountsFiltered" },
-  ));
-
-  const counts = result.facet_counts?.[0]?.counts ?? [];
-  return new Map(
-    counts.map((c: { value: string; count: number }) => [c.value, c.count]),
-  );
-}
-
-function oneYearAgoUnix(): number {
-  const d = new Date();
-  d.setFullYear(d.getFullYear() - 1);
-  return Math.floor(d.getTime() / 1000);
-}
-
 // ── Salary histogram bucket definitions ────────────────────────────
 
 const SALARY_FACET_RANGES = [
@@ -278,7 +232,7 @@ const SALARY_FACET_BY = `salary_eur(${SALARY_FACET_RANGES})`;
 
 export class TypesenseSearchProvider implements SearchProvider {
   async search(
-    params: SearchFilters & SearchEnrichment & {
+    params: SearchFilters & {
       keywords: string[];
       offset: number;
       limit: number;
@@ -313,23 +267,16 @@ export class TypesenseSearchProvider implements SearchProvider {
 
       const { groups, ...page } = readGroupedPage(result, offset, limit);
 
-      // Compute filtered year counts — same keywords + filters but for the past year
       const groupedHits = groups as GroupedHit[];
       const companyIds = groupedHits.map(
         (g: GroupedHit) => g.hits[0]?.document.company_id,
       ).filter((id): id is string => Boolean(id));
-      const [yearCountMap, companyMap] = await Promise.all([
-        params.includeYearCounts === false
-          ? new Map<string, number>()
-          : fetchYearCountsFiltered(companyIds, filterStr, keywords.join(" ")),
-        fetchCompaniesById(companyIds),
-      ]);
+      const companyMap = await fetchCompaniesById(companyIds);
 
       return {
         ...mapGroupedHits(
           groupedHits,
           page.totalCompanies,
-          yearCountMap,
           companyMap,
           locationIds,
         ),
@@ -342,7 +289,7 @@ export class TypesenseSearchProvider implements SearchProvider {
   }
 
   async listTopCompanies(
-    params: SearchFilters & SearchEnrichment & { offset: number; limit: number },
+    params: SearchFilters & { offset: number; limit: number },
   ): Promise<SearchResponse> {
     try {
       const { offset, limit, locationIds } = params;
@@ -360,7 +307,6 @@ export class TypesenseSearchProvider implements SearchProvider {
         offset,
         limit,
         locationIds,
-        params.includeYearCounts,
       );
     } catch (err) {
       logExternalError("error", { service: "typesense", operation: "list_top_companies" }, err);
@@ -373,7 +319,6 @@ export class TypesenseSearchProvider implements SearchProvider {
     offset: number,
     limit: number,
     locationIds?: number[],
-    includeYearCounts = true,
   ): Promise<SearchResponse> {
     const client = getSearchClient();
     const activeFilter = `${POSTING_BASE_FILTER} && ${filterStr}`;
@@ -417,11 +362,7 @@ export class TypesenseSearchProvider implements SearchProvider {
           [f.value, f.count] as [string, number],
       ),
     );
-    // Fetch filtered year counts and postings in parallel (independent queries)
-    const [yearCountMap, postingResults, companyMap] = await Promise.all([
-      includeYearCounts
-        ? fetchYearCountsFiltered(companyIds, filterStr, "*")
-        : new Map<string, number>(),
+    const [postingResults, companyMap] = await Promise.all([
       measureSearchStage("posting_hydration", () => withTypesenseRetry(
         () =>
           client
@@ -465,7 +406,6 @@ export class TypesenseSearchProvider implements SearchProvider {
         return {
           company,
           activeMatches: activeCountMap.get(companyId) ?? 0,
-          yearMatches: yearCountMap.get(companyId) ?? 0,
           postings: mapHitsToPostingsByFreshness(group.hits, locationIds),
         };
       })
@@ -508,7 +448,7 @@ export class TypesenseSearchProvider implements SearchProvider {
               .search({
                 q: "*",
                 filter_by: "active_posting_count:>0",
-                sort_by: "active_posting_count:desc,year_posting_count:desc",
+                sort_by: "active_posting_count:desc",
                 offset: rawOffset,
                 limit: requestLimit,
               }),
@@ -572,7 +512,6 @@ export class TypesenseSearchProvider implements SearchProvider {
             company,
             activeMatches:
               compDoc?.active_posting_count ?? group.found ?? group.hits.length,
-            yearMatches: compDoc?.year_posting_count ?? 0,
             postings,
           });
         }
@@ -639,7 +578,6 @@ export class TypesenseSearchProvider implements SearchProvider {
   ): Promise<{
     postings: SearchResultPosting[];
     activeCount: number;
-    yearCount: number;
   }> {
     try {
       const { companyId, keywords, offset, limit, locationIds } = params;
@@ -648,9 +586,7 @@ export class TypesenseSearchProvider implements SearchProvider {
       const q = keywords.length ? keywords.join(" ") : "*";
       const client = getSearchClient();
 
-      // Result order is contractual: postings, active count, one-year flow
-      // count. One retry replays the whole HTTP batch so counts cannot come
-      // from a different attempt than the visible postings.
+      // Use the same search result for the posting page and its active count.
       const batch = await withTypesenseRetry(
         () =>
           client.multiSearch.perform({
@@ -666,26 +602,12 @@ export class TypesenseSearchProvider implements SearchProvider {
                 per_page: limit,
                 page: Math.floor(offset / limit) + 1,
               },
-              {
-                collection: "job_posting",
-                q,
-                query_by: "title",
-                filter_by: `${POSTING_BASE_FILTER} && ${baseFilter}`,
-                per_page: 0,
-              },
-              {
-                collection: "job_posting",
-                q,
-                query_by: "title",
-                filter_by: `${POSTING_FLOW_FILTER} && first_seen_at:>${oneYearAgoUnix()} && ${baseFilter}`,
-                per_page: 0,
-              },
             ],
           }),
         { label: "loadPostingsWithCounts.batch" },
       );
-      const [postingsResult, activeResult, yearResult] =
-        parseTypesenseMultiSearchResults<JobPostingDoc>(batch, 3, {
+      const [postingsResult] =
+        parseTypesenseMultiSearchResults<JobPostingDoc>(batch, 1, {
           expectHitsAt: [0],
         });
       assertCompanyPostingPage(postingsResult, { offset, limit });
@@ -693,13 +615,10 @@ export class TypesenseSearchProvider implements SearchProvider {
       const postings = (postingsResult.hits ?? []).map(
         (hit) => mapHitToPosting(hit as JobPostingHit, locationIds),
       );
-      const activeCount = activeResult.found;
-      const yearCount = yearResult.found;
-
-      return { postings, activeCount, yearCount };
+      return { postings, activeCount: postingsResult.found };
     } catch (err) {
       logExternalError("error", { service: "typesense", operation: "load_postings_with_counts" }, err);
-      return { postings: [], activeCount: 0, yearCount: 0 };
+      return { postings: [], activeCount: 0 };
     }
   }
 

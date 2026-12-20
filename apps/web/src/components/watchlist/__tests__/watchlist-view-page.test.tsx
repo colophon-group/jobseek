@@ -181,7 +181,7 @@ function renderPage(
         postings: [],
         total: initialTotal,
         truncated: false,
-        yearTotal: 0,
+
         searchUnavailable: false,
         resolvedLocations: [],
         resolvedOccupations: [],

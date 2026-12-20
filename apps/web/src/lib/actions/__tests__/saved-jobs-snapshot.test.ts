@@ -94,8 +94,11 @@ beforeEach(() => {
 });
 
 describe("saved-job snapshot reads", () => {
-  it("keeps a missing-index inactive posting visible from its snapshot", async () => {
-    mocks.selectQueue.push([{ count: 1 }], [snapshotRow]);
+  it("keeps an archived posting visible from its snapshot and marks it closed", async () => {
+    mocks.selectQueue.push([{ count: 1 }], [{ ...snapshotRow, postingIsActive: true }]);
+    mocks.fetchIndexedPostingStates.mockResolvedValueOnce(
+      new Map([["posting-1", { isActive: false, sourceUrl: null }]]),
+    );
 
     const result = await getSavedJobs({ offset: 0, limit: 20 });
 
@@ -105,6 +108,7 @@ describe("saved-job snapshot reads", () => {
         id: "posting-1",
         title: "Archived role",
         isActive: false,
+        sourceUrl: "https://example.com/archived",
       },
       company: {
         id: "company-1",

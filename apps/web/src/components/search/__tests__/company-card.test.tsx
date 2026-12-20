@@ -119,7 +119,7 @@ function makeResult(id: string, name = `Company ${id}`): SearchResultCompany {
   return {
     company: { id, name, slug: `company-${id}`, icon: null },
     activeMatches: 1,
-    yearMatches: 1,
+
     postings: [
       {
         id: `p-${id}`,

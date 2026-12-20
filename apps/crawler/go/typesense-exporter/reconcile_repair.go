@@ -150,9 +150,8 @@ func reconcilePartition(ctx context.Context, source reconciliationSource, index 
 }
 
 // Called only after all 256 partitions have completed their verified writes.
-// A valid local UUID without its expected bucket is a failed invariant, never
-// permission to delete local truth. Require a second complete export after
-// removing remote-only candidates before advancing bootstrap_complete.
+// An active local UUID without its expected bucket is a failed invariant.
+// Verify a complete export after removal before advancing bootstrap_complete.
 func bootstrapReconciliation(ctx context.Context, source reconciliationSource, index reconciliationIndex) (active, inactive, deleted int, resultErr error) {
 	resultErr = source.fence(ctx, func() error {
 		var err error

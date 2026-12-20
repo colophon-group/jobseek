@@ -52,6 +52,7 @@ jobs:
           python3 -m py_compile \
             deploy/lightpanda-renderer/verify.py \
             deploy/lightpanda-renderer/proxy-settings.py \
+            deploy/lightpanda-renderer/prune-images.py \
             deploy/lightpanda-renderer/validate_pki.py \
             deploy/lightpanda-renderer/network-policy.py \
             deploy/lightpanda-renderer/testdata/legacy-verify.py
@@ -59,6 +60,8 @@ jobs:
           uv run --frozen ruff check \
             ../../deploy/lightpanda-renderer/verify.py \
             ../../deploy/lightpanda-renderer/test_serving_deployment.py \
+            ../../deploy/lightpanda-renderer/prune-images.py \
+            ../../deploy/lightpanda-renderer/test_image_prune.py \
             ../../deploy/lightpanda-renderer/proxy-settings.py \
             ../../deploy/lightpanda-renderer/validate_pki.py \
             ../../deploy/lightpanda-renderer/network-policy.py \
@@ -68,6 +71,8 @@ jobs:
           uv run --frozen ruff format --check \
             ../../deploy/lightpanda-renderer/verify.py \
             ../../deploy/lightpanda-renderer/test_serving_deployment.py \
+            ../../deploy/lightpanda-renderer/prune-images.py \
+            ../../deploy/lightpanda-renderer/test_image_prune.py \
             ../../deploy/lightpanda-renderer/proxy-settings.py \
             ../../deploy/lightpanda-renderer/validate_pki.py \
             ../../deploy/lightpanda-renderer/network-policy.py \
@@ -76,11 +81,15 @@ jobs:
             tests/test_lightpanda_proxy_settings.py
           uv run --frozen pyright \
             ../../deploy/lightpanda-renderer/verify.py \
+            ../../deploy/lightpanda-renderer/prune-images.py \
             ../../deploy/lightpanda-renderer/proxy-settings.py \
             ../../deploy/lightpanda-renderer/validate_pki.py \
             ../../deploy/lightpanda-renderer/network-policy.py \
             ../../deploy/lightpanda-renderer/testdata/legacy-verify.py
-          uv run --frozen pytest tests/test_lightpanda_renderer_deployment.py tests/test_lightpanda_proxy_settings.py ../../deploy/lightpanda-renderer/test_serving_deployment.py -q
+          uv run --frozen pytest tests/test_lightpanda_renderer_deployment.py tests/test_lightpanda_proxy_settings.py ../../deploy/lightpanda-renderer/test_serving_deployment.py ../../deploy/lightpanda-renderer/test_image_prune.py -q
+          # Renderer hosts may run the system Python 3.10; the prune runs there.
+          uv run --no-project --python 3.10 --with pytest==9.1.1 \
+            pytest -p no:cacheprovider ../../deploy/lightpanda-renderer/test_image_prune.py -q
 
   build:
     if: github.event_name == 'pull_request'
