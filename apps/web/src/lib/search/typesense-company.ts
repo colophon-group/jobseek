@@ -6,7 +6,6 @@ export interface TypesenseCompanyDocument {
   slug: string;
   icon?: string;
   active_posting_count: number;
-  year_posting_count: number;
 }
 
 export interface TypesensePostingCompanyFields {

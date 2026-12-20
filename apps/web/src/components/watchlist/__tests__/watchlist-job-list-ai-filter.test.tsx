@@ -76,7 +76,6 @@ vi.mock("@/components/watchlist/format-date-divider", () => ({
 }));
 vi.mock("@/lib/search/search-runner", () => ({
   runGetWatchlistPostings: vi.fn(),
-  runGetWatchlistPostingYearCount: vi.fn(),
 }));
 vi.mock("@/lib/safe-external-error", () => ({ logExternalError: vi.fn() }));
 
@@ -126,7 +125,7 @@ const baseProps = {
   filters: { companyIds: ["company-1"] },
   initialPostings: [posting("raw", "Raw candidate")],
   initialTotal: 1,
-  yearTotal: 1,
+
   jobLanguages: ["en"],
   locale: "en",
 };

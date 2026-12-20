@@ -155,7 +155,7 @@ func buildSyncTaxonomies(input taxonomyInputs, contract taxonomyContract, compan
 	}
 	return docs, nil
 }
-func applySyncCounts(docs taxonomyDocuments, counts map[string]map[string]int, year map[string]int) {
+func applySyncCounts(docs taxonomyDocuments, counts map[string]map[string]int) {
 	for collection, documents := range docs {
 		for _, doc := range documents {
 			id := doc["id"].(string)
@@ -165,7 +165,7 @@ func applySyncCounts(docs taxonomyDocuments, counts map[string]map[string]int, y
 			count := counts[collection][id]
 			doc["active_posting_count"] = count
 			if collection == "company" {
-				doc["year_posting_count"] = year[id]
+				doc["year_posting_count"] = 0 // Required by the deployed company schema.
 			} else {
 				doc["has_active_postings"] = count > 0
 			}

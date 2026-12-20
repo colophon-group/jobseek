@@ -226,6 +226,12 @@ case "$EXERCISE_COLD_ROLLBACK" in
   false|true) ;;
   *) echo "ERROR: cold rollback exercise selection is invalid" >&2; exit 1 ;;
 esac
+# Operator allowance for boards this deploy's registry sync may disable.
+ALLOW_BOARD_DISABLES="${JOBSEEK_ALLOW_BOARD_DISABLES:-}"
+[[ -z "$ALLOW_BOARD_DISABLES" || "$ALLOW_BOARD_DISABLES" =~ ^(0|[1-9][0-9]{0,5})$ ]] || {
+  echo "ERROR: JOBSEEK_ALLOW_BOARD_DISABLES must be a non-negative whole number" >&2
+  exit 1
+}
 MAINTENANCE_OPERATION=crawler-deploy
 MAINTENANCE_ISSUE=3409
 MAINTENANCE_BUDGET_SECONDS=1800
@@ -313,6 +319,9 @@ cleanup_ghcr_docker_config_on_exit() {
   trap - ERR EXIT HUP INT TERM
   if declare -F cleanup_claimant_credential_archive >/dev/null; then
     cleanup_claimant_credential_archive || cleanup_status=$?
+  fi
+  if declare -F cleanup_forward_data_snapshot >/dev/null; then
+    cleanup_forward_data_snapshot || cleanup_status=$?
   fi
   cleanup_ghcr_docker_config || cleanup_status=$?
   if ((exit_code == 0 && cleanup_status != 0)); then
@@ -2029,6 +2038,29 @@ ensure_deploy_disk_headroom() {
   echo "Deploy disk headroom OK: ${free_kb} KiB available" >&2
 }
 
+# Read-only preflight: the new image counts, against the verified forward data
+# snapshot mounted read-only at /app/data, the enabled boards its registry sync
+# would disable. Exit status 65 is a refusal.
+check_forward_board_disables() {
+  [[ -n "$FORWARD_DATA_SNAPSHOT" && -d "$FORWARD_DATA_SNAPSHOT" ]] || return 1
+  local -a command_args=(
+    go-typesense-exporter --sync-registry --check-board-disables
+    --refusal-dispatch "gh workflow run deploy-crawler-browser.yml -R ${OWNER}/jobseek --ref main"
+  )
+  if [[ -n "$ALLOW_BOARD_DISABLES" ]]; then
+    command_args+=(--allow-board-disables "$ALLOW_BOARD_DISABLES")
+  fi
+  docker run --rm \
+    -e LOCAL_DATABASE_URL \
+    -e CRAWLER_DB_ROLE=deploy-board-disable-check \
+    --network host \
+    "${MAINTENANCE_PROVENANCE_LABELS[@]}" \
+    --label com.docker.compose.service=deploy-board-disable-check \
+    -v "$FORWARD_DATA_SNAPSHOT:/app/data:ro" \
+    "$CRAWLER_IMAGE_REF" \
+    "${command_args[@]}"
+}
+
 verify_compose_service_image() {
   local service="$1"
   local expected_ref="$2"
@@ -2134,11 +2166,18 @@ initialize_native_deploy_tools
 run_native_postgresql_preflight
 # Both schema setup and rollback's registry resync depend on search readiness.
 if ! curl --fail --silent --proto '=http,https' --connect-timeout 3 --max-time 10 \
-  --url "${TYPESENSE_PROTOCOL}://${TYPESENSE_HOST}:${TYPESENSE_PORT}/health" | jq -e '.ok == true' >/dev/null; then
+  --url "${TYPESENSE_PROTOCOL}://${TYPESENSE_HOST}:${TYPESENSE_PORT}/health" | \
+  python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("ok") is True else 1)' 2>/dev/null; then
   echo "ERROR: Typesense is not ready for crawler deployment or rollback" >&2
   exit 1
 fi
 initialize_ghcr_docker_config
+
+# ── Refuse a mass board disable before anything is armed or stopped ──
+ensure_deploy_disk_headroom
+docker pull --quiet "$CRAWLER_IMAGE_REF" >/dev/null
+prepare_forward_data_snapshot
+check_forward_board_disables
 
 # Resolve and authenticate the exact pre-deploy release before any active
 # pointer or deploy artifact can change. The presence-aware spec archive is
@@ -2257,8 +2296,6 @@ if (( ALLOY_STATE_ACTIVATION_REQUIRED )); then
   docker compose up -d --force-recreate alloy
 fi
 
-ensure_deploy_disk_headroom
-
 pull_deploy_images
 actual_runtime_backend="$(crawler_image_runtime_backend "$CRAWLER_IMAGE_REF")"
 [[ "$actual_runtime_backend" == "$CRAWLER_RUNTIME_BACKEND" ]] || {
@@ -2267,7 +2304,6 @@ actual_runtime_backend="$(crawler_image_runtime_backend "$CRAWLER_IMAGE_REF")"
 }
 prepare_claimant_credential_generation
 finalize_claimant_credential_generation
-prepare_forward_data_snapshot
 
 docker compose up -d redis
 

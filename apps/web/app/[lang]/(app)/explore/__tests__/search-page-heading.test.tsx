@@ -233,13 +233,13 @@ describe("SearchPage — mount direct refresh ownership (#8259)", () => {
     const original = {
       company: { id: "original", name: "Original", slug: "original", icon: null },
       activeMatches: 1,
-      yearMatches: 2,
+
       postings: [],
     };
     const fresh = {
       company: { id: "fresh", name: "Fresh", slug: "fresh", icon: null },
       activeMatches: 3,
-      yearMatches: 4,
+
       postings: [],
     };
     tryListTopCompaniesDirectMock.mockResolvedValueOnce({
@@ -281,7 +281,7 @@ describe("SearchPage — mount direct refresh ownership (#8259)", () => {
         initialCompanies={[{
           company: { id: "original", name: "Original", slug: "original", icon: null },
           activeMatches: 1,
-          yearMatches: 2,
+
           postings: [],
         }]}
         initialTotalCompanies={20}
@@ -314,7 +314,7 @@ describe("SearchPage — mount direct refresh ownership (#8259)", () => {
     runListTopCompaniesMock.mockResolvedValueOnce({
       companies: [{
         company: { id: "remote", name: "Remote", slug: "remote", icon: null },
-        activeMatches: 1, yearMatches: 1, postings: [],
+        activeMatches: 1, postings: [],
       }],
       totalCompanies: 1,
     });
@@ -341,7 +341,7 @@ describe("SearchPage — mount direct refresh ownership (#8259)", () => {
         initialCompanies={[{
           company: { id: "original", name: "Original", slug: "original", icon: null },
           activeMatches: 1,
-          yearMatches: 2,
+
           postings: [],
         }]}
         initialTotalCompanies={20}
@@ -368,7 +368,7 @@ describe("SearchPage — mount direct refresh ownership (#8259)", () => {
         companies: [{
           company: { id: "remote", name: "Remote", slug: "remote", icon: null },
           activeMatches: 1,
-          yearMatches: 1,
+
           postings: [],
         }],
         totalCompanies: 1,
@@ -383,13 +383,13 @@ describe("SearchPage — mount direct refresh ownership (#8259)", () => {
     const original = {
       company: { id: "original", name: "Original", slug: "original", icon: null },
       activeMatches: 1,
-      yearMatches: 2,
+
       postings: [],
     };
     const fresh = {
       company: { id: "fresh", name: "Fresh", slug: "fresh", icon: null },
       activeMatches: 3,
-      yearMatches: 4,
+
       postings: [],
     };
     snapshotMocks.save.mockImplementation((snapshot) => {
@@ -711,7 +711,7 @@ describe("SearchPage — safe external filter navigation (#7218)", () => {
     const staleCompany = {
       company: { id: "stale", name: "Stale", slug: "stale", icon: null },
       activeMatches: 1,
-      yearMatches: 1,
+
       postings: [],
     };
 
@@ -762,7 +762,7 @@ describe("SearchPage grouped pagination", () => {
   });
   const company = (id: string) => ({
     company: { id, name: id, slug: id, icon: null },
-    activeMatches: 1, yearMatches: 2, postings: [],
+    activeMatches: 1, postings: [],
   });
   const props = {
     initialCompanies: [company("a")], initialTotalCompanies: 1, initialNextOffset: 10,

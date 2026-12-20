@@ -126,10 +126,7 @@ func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "--sync-registry" {
 		if err := runRegistry(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			if errors.Is(err, context.Canceled) {
-				os.Exit(130)
-			}
-			os.Exit(1)
+			os.Exit(registryExitStatus(err))
 		}
 		return
 	}

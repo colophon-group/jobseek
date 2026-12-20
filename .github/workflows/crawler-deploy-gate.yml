@@ -1,9 +1,14 @@
 name: Crawler Deploy Gate
 
+# Every run sweeps all open PRs and reads each PR's current head from the API;
+# no event payload field is used. `workflow_run` runs main's copy of this file.
+# The workflow name below must equal ci.yml's `name:`; if it drifts, the gate
+# never runs and the required status stays pending.
 on:
   workflow_dispatch:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  workflow_run:
+    workflows: ["CI"]
+    types: [requested, completed]
   issues:
     types: [opened, reopened, closed, labeled, unlabeled]
 
@@ -13,7 +18,7 @@ jobs:
   reconcile:
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'pull_request_target' ||
+      github.event_name == 'workflow_run' ||
       (github.event_name == 'issues' &&
        (github.event.label.name == 'deployment-hold:crawler' ||
         contains(toJson(github.event.issue.labels.*.name), 'deployment-hold:crawler')))
@@ -28,6 +33,15 @@ jobs:
       pull-requests: read
       statuses: write
     steps:
+      # Stops accidental dispatches from a branch. A branch can edit its own
+      # copy of this file, so this is not a control against a deliberate one.
+      - name: Refuse runs outside main
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Crawler Deploy Gate runs only from refs/heads/main, not $GITHUB_REF; no status was posted"
+            exit 1
+          fi
+
       - name: Check out the trusted workflow revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

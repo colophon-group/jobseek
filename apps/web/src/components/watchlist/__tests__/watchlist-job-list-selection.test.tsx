@@ -43,7 +43,7 @@ vi.mock("@/components/watchlist/format-date-divider", () => ({
   formatDateDivider: () => "Today", getDateKey: (value: string) => value,
 }));
 vi.mock("@/lib/search/search-runner", () => ({
-  runGetWatchlistPostings: vi.fn(), runGetWatchlistPostingYearCount: vi.fn(),
+  runGetWatchlistPostings: vi.fn(),
 }));
 
 import type { WatchlistPostingEntry } from "@/lib/actions/watchlists";
@@ -67,7 +67,7 @@ const state: AiFilterUiState = {
   lastCaughtUpAt: null, latestEventSequence: 1,
 };
 const common = {
-  filters: { companyIds: ["company-1"] }, yearTotal: 2, jobLanguages: ["en"], locale: "en",
+  filters: { companyIds: ["company-1"] }, jobLanguages: ["en"], locale: "en",
 };
 
 // Match the page composition: the broad feed remains mounted while its drawer

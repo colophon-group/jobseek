@@ -159,7 +159,7 @@ func TestRegistryPostgresBoardIdentityRecoveryRehomeAndRollback(t *testing.T) {
 			return boardSyncInput{}, err
 		}
 		defer tx.Rollback(ctx)
-		effects, err := stageRegistryBoards(ctx, tx, input, clock)
+		effects, _, err := stageRegistryBoards(ctx, tx, input, clock)
 		if err != nil {
 			return effects, err
 		}
@@ -173,7 +173,7 @@ func TestRegistryPostgresBoardIdentityRecoveryRehomeAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	effects, err := stageRegistryBoards(ctx, tx, boards, clock)
+	effects, _, err := stageRegistryBoards(ctx, tx, boards, clock)
 	if err != nil {
 		t.Fatal(err)
 	}

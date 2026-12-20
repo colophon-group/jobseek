@@ -330,11 +330,11 @@ describe("#3172 — getMyJobs batches interviewCount via GROUP BY", () => {
     ]);
   });
 
-  it("uses live indexed active state and snapshot fallback for a missing hit", async () => {
+  it("uses live indexed state and retains the archived job snapshot", async () => {
     const pageRows = [
       { ...fakeOuterRow({ id: "sj-1" }), postingIsActive: true },
       { ...fakeOuterRow({ id: "sj-2" }), postingIsActive: false },
-      { ...fakeOuterRow({ id: "sj-3" }), postingIsActive: false },
+      { ...fakeOuterRow({ id: "sj-3" }), postingIsActive: true },
     ];
     mocks.selectQueue.push({ rows: [{ count: 3 }] });
     mocks.selectQueue.push({ rows: pageRows });
@@ -349,6 +349,7 @@ describe("#3172 — getMyJobs batches interviewCount via GROUP BY", () => {
           "posting-sj-2",
           { isActive: true, sourceUrl: "https://current.invalid/sj-2" },
         ],
+        ["posting-sj-3", { isActive: false, sourceUrl: null }],
       ]),
     );
 

@@ -93,8 +93,6 @@ async function _fetchPostingDetail(
 }
 
 export async function searchJobs(params: {
-  /** REST/MCP omit yearly display counts; website callers keep the default. */
-  includeYearCounts?: boolean;
   keywords: string[];
   locationIds?: number[];
   occupationIds?: number[];
@@ -130,7 +128,6 @@ export async function searchJobs(params: {
 }
 
 type TopCompaniesParams = {
-  includeYearCounts?: boolean;
   locationIds?: number[];
   occupationIds?: number[];
   seniorityIds?: number[];
@@ -150,7 +147,7 @@ type TopCompaniesParams = {
 // Bump when the default anonymous ordering semantics change. The explore
 // prerender embeds this payload, so old Redis values must be unreachable
 // after ranking fixes even if a page cache revalidates before Redis expires.
-const TOP_COMPANIES_DEFAULT_CACHE_VERSION = "v2";
+const TOP_COMPANIES_DEFAULT_CACHE_VERSION = "v3";
 
 /**
  * Session-free implementation shared by :func:`listTopCompanies` (which
@@ -195,9 +192,8 @@ async function _listTopCompaniesImpl(
   const langKey = [...(params.languages ?? [])].sort(canonicalStringCompare).join(",");
   let result: SearchResponse;
   if (hasNoExplicitFilters) {
-    const enrichmentKey = params.includeYearCounts === false ? ":without-year-counts" : "";
     result = await cached(
-      `top-companies:${TOP_COMPANIES_DEFAULT_CACHE_VERSION}:${params.locale}:${langKey}:${params.offset}:${params.limit}${enrichmentKey}`,
+      `top-companies:${TOP_COMPANIES_DEFAULT_CACHE_VERSION}:${params.locale}:${langKey}:${params.offset}:${params.limit}`,
       fetch,
       { ttl: CACHE_TTL_SHORT, skipIf: (r: SearchResponse) => !!r.degraded },
     );
