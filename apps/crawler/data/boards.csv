@@ -8143,6 +8143,7 @@ valov-bau-gmbh,valov-bau-gmbh-join,https://join.com/companies/valov-baude,join,"
 valtech,valtech-careers,https://www.valtech.com/career/jobs/,greenhouse,"{""token"": ""valtech""}",skip,
 vam-systems,vam-systems-current,https://careers.smartrecruiters.com/VAMSystems,smartrecruiters,,smartrecruiters,
 van-metre-companies,van-metre-companies-greenhouse,https://job-boards.greenhouse.io/vanmetre,greenhouse,"{""token"": ""vanmetre""}",skip,
+van-oord,van-oord-careers,https://careers.vanoord.com/vacancies,sitemap,"{""sitemap_url"": ""https://careers.vanoord.com/sitemap.xml"", ""url_filter"": ""^https://careers\\.vanoord\\.com/vacancies/[^/]+-[0-9]+en$""}",json-ld,
 vancouver-coastal-health,vancouver-coastal-health-careers,https://careers-vch.icims.com/,icims,,json-ld,
 vancouver-coastal-health,vancouver-coastal-health-research-institute,https://www.vchri.ca/careers,dom,"{""render"": false, ""url_filter"": ""^https://www\\.med\\.ubc\\.ca/careers/[^/]+/?$"", ""rich_rows"": {""row_selector"": ""section.field--name-body .container--field > p:has(> a[href^='https://www.med.ubc.ca/careers/'])"", ""link_selector"": ""a[href]"", ""description_next_selector"": ""p"", ""default_locations"": [""British Columbia, CA""]}}",skip,
 vanguard,vanguard-careers,https://vanguard.wd5.myworkdayjobs.com/vanguard_external,workday,,workday,
