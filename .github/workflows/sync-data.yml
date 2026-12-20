@@ -11,6 +11,10 @@ on:
         description: "Exact main commit to attest and sync (40-character SHA)"
         required: false
         type: string
+      allow_board_disables:
+        description: "Allow this sync to disable up to this many enabled boards (default limit: max(25, 1% of enabled boards))"
+        required: false
+        type: string
 
 concurrency:
   # Keep only one data publisher active. Runtime compatibility is coordinated
@@ -29,6 +33,7 @@ jobs:
     environment: production
     env:
       SYNC_REVISION: ${{ inputs.revision || github.sha }}
+      SYNC_ALLOW_BOARD_DISABLES: ${{ inputs.allow_board_disables }}
       JOBSEEK_CSV_TOOL_REVISION: ${{ github.sha }}
 
     steps:
@@ -64,6 +69,10 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SYNC_REVISION" =~ ^[a-f0-9]{40}$ ]]
+          [[ -z "$SYNC_ALLOW_BOARD_DISABLES" || "$SYNC_ALLOW_BOARD_DISABLES" =~ ^(0|[1-9][0-9]{0,5})$ ]] || {
+            echo "ERROR: allow_board_disables must be a non-negative whole number" >&2
+            exit 1
+          }
           test "$(git -C csv-source rev-parse HEAD)" = "$SYNC_REVISION"
           git -C csv-source fetch --no-tags origin \
             +refs/heads/main:refs/remotes/origin/main
@@ -220,7 +229,7 @@ jobs:
           host: ${{ secrets.HETZNER_HOST }}
           username: deploy
           key: ${{ secrets.HETZNER_SSH_KEY }}
-          envs: SYNC_REVISION,SYNC_RUNTIME_CONTRACT_SHA256,SYNC_DATA_CONTRACT_SHA256,SYNC_CANDIDATE_ID,SYNC_ARCHIVE_SHA256,JOBSEEK_CSV_TOOL_REVISION
+          envs: SYNC_REVISION,SYNC_RUNTIME_CONTRACT_SHA256,SYNC_DATA_CONTRACT_SHA256,SYNC_CANDIDATE_ID,SYNC_ARCHIVE_SHA256,JOBSEEK_CSV_TOOL_REVISION,SYNC_ALLOW_BOARD_DISABLES
           # 50 minutes waiting for the compatible release, then up to 25
           # minutes for the mutation lock and 30 minutes for the sync itself.
           command_timeout: 2h

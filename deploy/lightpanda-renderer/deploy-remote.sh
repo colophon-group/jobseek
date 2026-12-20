@@ -70,7 +70,7 @@ read -r browser_proxy_settings_sha256 _ < <(sha256sum "$payload_root/pki/proxies
 [[ "$browser_proxy_settings_sha256" =~ ^[0-9a-f]{64}$ ]] || exit 1
 
 artifact_root=deploy/lightpanda-renderer
-for artifact in compose.yml inventory.json verify.py validate_pki.py lock.sh install-host.sh jobseek-lightpanda-network.service; do
+for artifact in compose.yml inventory.json verify.py validate_pki.py prune-images.py lock.sh install-host.sh jobseek-lightpanda-network.service; do
   install -m 0600 "$artifact_root/$artifact" "$payload_root/$artifact"
 done
 python3 "$payload_root/validate_pki.py" \

@@ -11,15 +11,3 @@ export function ActivePostingCount({ count }: { count: number }) {
     />
   );
 }
-
-export function YearPostingCount({ count }: { count: number }) {
-  return (
-    <Plural
-      id="common.stats.yearCountWithValue"
-      comment="Locale-formatted postings seen in the last year count"
-      value={count}
-      one="# in the last year"
-      other="# in the last year"
-    />
-  );
-}

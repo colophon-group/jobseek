@@ -16,7 +16,6 @@ vi.mock("../typesense-browser-key", () => ({
 
 import {
   getWatchlistPostingsBrowser,
-  getWatchlistPostingYearCountBrowser,
 } from "../typesense-browser-watchlist";
 
 function makeUuid(index: number): string {
@@ -61,21 +60,6 @@ describe("getWatchlistPostingsBrowser (#3477)", () => {
     for (const [request] of fetchMock.mock.calls) {
       expect(String(request).length).toBeLessThanOrEqual(7_500);
     }
-  });
-
-  it("sums year counts across large persisted watchlists", async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue({
-      ok: true,
-      json: async () => ({ found: 7 }),
-    } as Response);
-    globalThis.fetch = fetchMock;
-
-    const count = await getWatchlistPostingYearCountBrowser({
-      companyIds: Array.from({ length: 101 }, (_, i) => makeUuid(i + 1)),
-    });
-
-    expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
-    expect(count).toBe(fetchMock.mock.calls.length * 7);
   });
 
   it("paginates each company batch past Typesense's 250-row page limit", async () => {
@@ -316,29 +300,6 @@ describe("getWatchlistPostingsBrowser (#3477)", () => {
     expect(fetchMock.mock.calls).toHaveLength(shallowCallCount);
   });
 
-  it("uses the flow filter for a browser-direct year count", async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue({
-      ok: true,
-      json: async () => ({ found: 31 }),
-    } as Response);
-    globalThis.fetch = fetchMock;
-
-    await expect(
-      getWatchlistPostingYearCountBrowser({
-        companyIds: [makeUuid(1)],
-        languages: ["en"],
-      }),
-    ).resolves.toBe(31);
-
-    const requestUrl = new URL(String(fetchMock.mock.calls[0]?.[0]));
-    const filter = requestUrl.searchParams.get("filter_by") ?? "";
-    expect(filter).toContain("has_content:!=false");
-    expect(filter).toContain("first_seen_at:>");
-    expect(filter).toContain(`company_id:[${makeUuid(1)}]`);
-    expect(filter).not.toContain("is_active:true");
-    expect(requestUrl.searchParams.get("per_page")).toBe("0");
-  });
-
   it("preserves posting locations in a browser refresh", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue({
       ok: true,
@@ -436,19 +397,6 @@ describe("getWatchlistPostingsBrowser (#3477)", () => {
         companyIds: [makeUuid(1)],
         offset: 0,
         limit: 20,
-      }),
-    ).rejects.toThrow("Typesense response was malformed");
-  });
-
-  it("rejects an HTTP-200 year count without a valid found field", async () => {
-    globalThis.fetch = vi.fn<typeof fetch>().mockResolvedValue({
-      ok: true,
-      json: async () => ({}),
-    } as Response);
-
-    await expect(
-      getWatchlistPostingYearCountBrowser({
-        companyIds: [makeUuid(1)],
       }),
     ).rejects.toThrow("Typesense response was malformed");
   });

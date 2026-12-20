@@ -47,7 +47,6 @@ FROM company c
 
 const (
 	postingBaseFilter = "is_active:true && has_content:!=false"
-	postingFlowFilter = "has_content:!=false"
 	maxFacetValues    = 100000
 	refreshBatchSize  = 1000
 	maxFacetResponse  = 64 << 20
@@ -115,7 +114,7 @@ func loadCountTargets(ctx context.Context, pool *pgxpool.Pool) (map[string]map[s
 	return targets, nil
 }
 
-func fetchFacetCounts(ctx context.Context, client *http.Client, baseURL, apiKey, field, filter string) (map[string]int, error) {
+func fetchFacetCounts(ctx context.Context, client *http.Client, baseURL, apiKey, field string) (map[string]int, error) {
 	if client == nil || apiKey == "" {
 		return nil, errors.New("Typesense client and operations key are required")
 	}
@@ -127,7 +126,7 @@ func fetchFacetCounts(ctx context.Context, client *http.Client, baseURL, apiKey,
 	q := u.Query()
 	q.Set("q", "*")
 	q.Set("query_by", "title")
-	q.Set("filter_by", filter)
+	q.Set("filter_by", postingBaseFilter)
 	q.Set("facet_by", field)
 	q.Set("max_facet_values", fmt.Sprint(maxFacetValues))
 	q.Set("facet_strategy", "exhaustive")
@@ -210,16 +209,7 @@ func parseFacetCounts(body []byte, field string) (map[string]int, error) {
 	return result, nil
 }
 
-func oneYearAgoEpoch(now time.Time) int64 {
-	now = now.UTC()
-	day := now.Day()
-	if now.Month() == time.February && day == 29 {
-		day = 28
-	}
-	return time.Date(now.Year()-1, now.Month(), day, now.Hour(), now.Minute(), now.Second(), now.Nanosecond(), time.UTC).Unix()
-}
-
-func countDocs(targets map[string]string, active, year map[string]int, company bool) []map[string]any {
+func countDocs(targets map[string]string, active map[string]int, company bool) []map[string]any {
 	ids := make([]string, 0, len(targets))
 	for id := range targets {
 		ids = append(ids, id)
@@ -231,7 +221,7 @@ func countDocs(targets map[string]string, active, year map[string]int, company b
 		count := active[value]
 		doc := map[string]any{"id": id, "active_posting_count": count}
 		if company {
-			doc["year_posting_count"] = year[value]
+			doc["year_posting_count"] = 0 // Required by the deployed company schema.
 		} else {
 			doc["has_active_postings"] = count > 0
 		}
@@ -244,17 +234,16 @@ type refreshSummary struct {
 	Counts      map[string]int    `json:"counts"`
 	Digests     map[string]string `json:"digests"`
 	ActiveTotal map[string]int64  `json:"active_total"`
-	YearTotal   int64             `json:"year_total"`
 }
 
 type refreshSnapshot struct {
 	Targets map[string]map[string]string `json:"targets"`
 	Facets  map[string]map[string]int    `json:"facets"`
-	Year    map[string]int               `json:"year"`
+	Year    json.RawMessage              `json:"year,omitempty"` // Read older snapshots that included this retired count.
 }
 
 func projectRefreshSnapshot(snapshot refreshSnapshot) (map[string][]map[string]any, refreshSummary, error) {
-	if snapshot.Targets == nil || snapshot.Facets == nil || snapshot.Year == nil {
+	if snapshot.Targets == nil || snapshot.Facets == nil {
 		return nil, refreshSummary{}, errors.New("count-refresh snapshot is incomplete")
 	}
 	summary := refreshSummary{Counts: make(map[string]int), Digests: make(map[string]string), ActiveTotal: make(map[string]int64)}
@@ -265,12 +254,9 @@ func projectRefreshSnapshot(snapshot refreshSnapshot) (map[string][]map[string]a
 		if len(targets) == 0 || !facetPresent || active == nil {
 			return nil, refreshSummary{}, fmt.Errorf("count-refresh snapshot is missing %s authority or facet", collection)
 		}
-		docs := countDocs(targets, active, snapshot.Year, collection == "company")
+		docs := countDocs(targets, active, collection == "company")
 		for _, doc := range docs {
 			summary.ActiveTotal[collection] += int64(doc["active_posting_count"].(int))
-			if collection == "company" {
-				summary.YearTotal += int64(doc["year_posting_count"].(int))
-			}
 		}
 		encoded, err := json.Marshal(docs)
 		if err != nil {
@@ -302,34 +288,28 @@ func projectRefreshSnapshotCLI() error {
 	return json.NewEncoder(os.Stdout).Encode(summary)
 }
 
-func refreshCounts(ctx context.Context, dryRun bool, pool *pgxpool.Pool, client *http.Client, baseURL, apiKey string, now time.Time) (refreshSummary, error) {
+func refreshCounts(ctx context.Context, dryRun bool, pool *pgxpool.Pool, client *http.Client, baseURL, apiKey string) (refreshSummary, error) {
 	targets, err := loadCountTargets(ctx, pool)
 	if err != nil {
 		return refreshSummary{}, err
 	}
-	fields := []struct{ collection, field, filter string }{
-		{"location", "location_ids", postingBaseFilter},
-		{"occupation", "occupation_ids", postingBaseFilter},
-		{"seniority", "seniority_id", postingBaseFilter},
-		{"technology", "technology_ids", postingBaseFilter},
-		{"company", "company_id", postingBaseFilter},
+	fields := []struct{ collection, field string }{
+		{"location", "location_ids"},
+		{"occupation", "occupation_ids"},
+		{"seniority", "seniority_id"},
+		{"technology", "technology_ids"},
+		{"company", "company_id"},
 	}
 	facets := make(map[string]map[string]int, len(fields))
 	for _, spec := range fields {
 		facets[spec.collection], err = retryRefreshRequest(ctx, "facet:"+spec.field, func() (map[string]int, error) {
-			return fetchFacetCounts(ctx, client, baseURL, apiKey, spec.field, spec.filter)
+			return fetchFacetCounts(ctx, client, baseURL, apiKey, spec.field)
 		})
 		if err != nil {
 			return refreshSummary{}, fmt.Errorf("read %s facet: %w", spec.field, err)
 		}
 	}
-	year, err := retryRefreshRequest(ctx, "facet:company_id:year", func() (map[string]int, error) {
-		return fetchFacetCounts(ctx, client, baseURL, apiKey, "company_id", fmt.Sprintf("%s && first_seen_at:>%d", postingFlowFilter, oneYearAgoEpoch(now)))
-	})
-	if err != nil {
-		return refreshSummary{}, fmt.Errorf("read company year facet: %w", err)
-	}
-	docsByCollection, summary, err := projectRefreshSnapshot(refreshSnapshot{Targets: targets, Facets: facets, Year: year})
+	docsByCollection, summary, err := projectRefreshSnapshot(refreshSnapshot{Targets: targets, Facets: facets})
 	if err != nil {
 		return refreshSummary{}, err
 	}
@@ -380,7 +360,7 @@ func runRefreshCounts(dryRun bool) (runErr error) {
 	}
 	defer pool.Close()
 	client := &http.Client{Timeout: 30 * time.Second}
-	summary, err := refreshCounts(ctx, dryRun, pool, client, settings.TypesenseURL, settings.OperationsKey, time.Now().UTC())
+	summary, err := refreshCounts(ctx, dryRun, pool, client, settings.TypesenseURL, settings.OperationsKey)
 	if err != nil {
 		return err
 	}

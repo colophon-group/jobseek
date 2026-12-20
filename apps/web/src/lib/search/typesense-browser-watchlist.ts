@@ -3,7 +3,6 @@ import {
   invalidateTypesenseBrowserConfigIfUnauthorized,
   type TypesenseBrowserConfig,
 } from "./typesense-browser-key";
-import { buildFilterString, POSTING_FLOW_FILTER } from "./typesense-filters";
 import { COMPANY_BATCH_SIZE } from "./constants";
 import {
   isTypesenseQueryStringSafe,
@@ -375,72 +374,4 @@ export async function getWatchlistPostingsBrowser(
       .map(({ hit }) => mapHit(hit.document)),
     total,
   };
-}
-
-/** Browser-side counterpart to the server's flow count (active state excluded). */
-export async function getWatchlistPostingYearCountBrowser(
-  params: Omit<WatchlistPostingsParams, "offset" | "limit">,
-): Promise<number> {
-  if (!hasWatchlistCandidateScope(params)) return 0;
-  const companyIds = params.anyCompany ? [] : [...new Set(params.companyIds)];
-
-  // Reuse the canonical compiler's identifier validation before constructing
-  // the flow-count variant, whose base filter intentionally includes inactive
-  // postings and therefore cannot use the candidate query verbatim.
-  buildWatchlistCandidateSearchParams({
-    filters: { ...params, companyIds },
-    offset: 0,
-    limit: 0,
-  });
-
-  const filterStr = buildFilterString({
-    locationIds: params.locationIds,
-    occupationIds: params.occupationIds,
-    seniorityIds: params.seniorityIds,
-    technologyIds: params.technologyIds,
-    workMode: params.workMode?.length ? params.workMode : undefined,
-    employmentTypes: params.employmentType?.length
-      ? params.employmentType
-      : undefined,
-    salaryMinEur: params.salaryMin,
-    salaryMaxEur: params.salaryMax,
-    experienceMin: params.experienceMin,
-    experienceMax: params.experienceMax,
-    languages: params.languages,
-  });
-  const q = params.keywords?.length ? params.keywords.join(" ") : "*";
-  const oneYearAgo = Math.floor(
-    (Date.now() - 365 * 24 * 60 * 60 * 1000) / 1000,
-  );
-  const buildSearchParams = (batch: readonly string[]) => ({
-    q,
-    query_by: "title",
-    filter_by: [
-      POSTING_FLOW_FILTER,
-      `first_seen_at:>${oneYearAgo}`,
-      ...(batch.length > 0 ? [`company_id:[${batch.join(",")}]`] : []),
-      ...(filterStr ? [filterStr] : []),
-    ].join(" && "),
-    per_page: 0,
-  });
-  const batches = companyIds.length === 0
-    ? [[]]
-    : splitValuesForTypesenseQuery(
-        companyIds,
-        buildSearchParams,
-        COMPANY_BATCH_SIZE,
-      );
-  if (batches.some((batch) => !isTypesenseQueryStringSafe(
-    buildSearchParams(batch),
-  ))) {
-    throw new Error("watchlist Typesense year-count query exceeds GET limit");
-  }
-
-  const cfg = await getTypesenseBrowserConfig();
-  const results = await mapWithConcurrency(batches, 4, async (batch) => {
-    const result = await searchOne(cfg, "job_posting", buildSearchParams(batch));
-    assertSearchResponse(result);
-    return result;
-  });
-  return results.reduce((sum, result) => sum + result.found, 0);
 }

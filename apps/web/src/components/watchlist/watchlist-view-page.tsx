@@ -422,7 +422,6 @@ export function WatchlistViewPage({
     postings: initialPostings,
     total: initialTotal,
     truncated: initialTruncated,
-    yearTotal,
     searchUnavailable: initialSearchUnavailable,
     resolvedLocations,
     resolvedOccupations,
@@ -877,7 +876,6 @@ export function WatchlistViewPage({
     experienceMax != null;
   const postingSnapshotKey = JSON.stringify([
     initialTotal,
-    yearTotal,
     initialPostings,
     jobLanguages,
     languages,
@@ -966,7 +964,6 @@ export function WatchlistViewPage({
           filters={postingFilters}
           initialPostings={[]}
           initialTotal={0}
-          yearTotal={yearTotal}
           initialSearchUnavailable={initialSearchUnavailable}
           jobLanguages={jobLanguages}
           locale={locale}
@@ -1211,7 +1208,7 @@ export function WatchlistViewPage({
       </div>
 
       {/* Job results. WatchlistJobList owns the "Showing jobs ... ·
-          N active · M in the last year" row internally so it stays
+          active job count internally so it stays
           inside the left flex column alongside the postings list,
           not stacked above the detail panel. */}
       <WatchlistJobList
@@ -1221,7 +1218,6 @@ export function WatchlistViewPage({
         initialPostings={initialPostings}
         initialTotal={initialTotal}
         initialTruncated={initialTruncated}
-        yearTotal={yearTotal}
         initialSearchUnavailable={initialSearchUnavailable}
         jobLanguages={jobLanguages}
         locale={locale}

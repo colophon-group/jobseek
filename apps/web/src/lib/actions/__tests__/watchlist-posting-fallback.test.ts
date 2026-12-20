@@ -157,7 +157,6 @@ vi.mock("@/lib/search/typesense-client", () => ({
 vi.mock("@/lib/search/typesense-filters", () => ({
   buildFilterString: mocks.buildFilterString,
   POSTING_BASE_FILTER: "is_active:true && has_content:!=false",
-  POSTING_FLOW_FILTER: "has_content:!=false",
 }));
 
 vi.mock("@/lib/search/typesense-retry", () => ({
@@ -196,8 +195,6 @@ vi.mock("@/lib/watchlist-utils", () => ({
 
 import {
   getPublicWatchlistPostings,
-  getWatchlistPostingDisplayCounts,
-  getWatchlistPostingYearCount,
   getWatchlistPostings,
 } from "../../services/watchlists";
 import { typesenseQueryStringLength } from "@/lib/search/typesense-query-size";
@@ -262,46 +259,6 @@ describe("watchlist posting read degradation (#6167)", () => {
     vi.restoreAllMocks();
   });
 
-  it("returns zero without querying Postgres when the year count is unavailable", async () => {
-    const typesenseError = Object.assign(new Error("read ECONNRESET"), {
-      code: "ECONNRESET",
-    });
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-    mocks.tsSearch.mockRejectedValueOnce(typesenseError);
-
-    const count = await getWatchlistPostingYearCount({
-      companyIds: ["11111111-1111-1111-1111-111111111111"],
-      keywords: ["Staff Engineer"],
-      locationIds: [1],
-      occupationIds: [2],
-      seniorityIds: [3],
-      technologyIds: [4],
-      workMode: ["remote"],
-      employmentType: ["full_time"],
-      salaryMin: 100000,
-      salaryMax: 200000,
-      experienceMin: 3,
-      experienceMax: 7,
-    });
-
-    expect(count).toBe(0);
-    expect(mocks.withTypesenseRetry).toHaveBeenCalledTimes(1);
-    expect(mocks.tsSearch).toHaveBeenCalledTimes(1);
-    expect(mocks.isTypesenseUnavailableError).toHaveBeenCalledWith(typesenseError);
-    expect(mocks.expandLocationIdsBatch).not.toHaveBeenCalled();
-    expect(mocks.expandOccupationIdsBatch).not.toHaveBeenCalled();
-    expect(mocks.withDbRetry).not.toHaveBeenCalled();
-    expect(mocks.dbExecute).not.toHaveBeenCalled();
-    expect(consoleError).toHaveBeenCalledWith(
-      "external_client_error",
-      expect.objectContaining({
-        service: "typesense",
-        operation: "watchlist_posting_year_count",
-        code: "ECONNRESET",
-      }),
-    );
-  });
-
   it("returns an empty authenticated posting page without querying Postgres on outage", async () => {
     const typesenseError = Object.assign(new Error("read ECONNRESET"), {
       code: "ECONNRESET",
@@ -341,25 +298,6 @@ describe("watchlist posting read degradation (#6167)", () => {
     expect(mocks.isTypesenseUnavailableError).toHaveBeenCalledWith(typesenseError);
     expect(mocks.dbExecute).not.toHaveBeenCalled();
     expect(mocks.withDbRetry).not.toHaveBeenCalled();
-  });
-
-  it("does not reroute Typesense 429 rate limits to Postgres", async () => {
-    const rateLimitError = Object.assign(new Error("Too Many Requests"), {
-      httpStatus: 429,
-    });
-    mocks.tsSearch.mockRejectedValueOnce(rateLimitError);
-
-    await expect(
-      getWatchlistPostingYearCount({
-        companyIds: ["11111111-1111-1111-1111-111111111111"],
-      }),
-    ).rejects.toBe(rateLimitError);
-
-    expect(mocks.withTypesenseRetry).toHaveBeenCalledTimes(1);
-    expect(mocks.isTypesenseUnavailableError).toHaveBeenCalledWith(rateLimitError);
-    expect(mocks.dbExecute).not.toHaveBeenCalled();
-    expect(mocks.expandLocationIdsBatch).not.toHaveBeenCalled();
-    expect(mocks.expandOccupationIdsBatch).not.toHaveBeenCalled();
   });
 
   it("does not reroute active-posting Typesense 429s to Postgres", async () => {
@@ -591,71 +529,4 @@ describe("watchlist posting read degradation (#6167)", () => {
     );
   });
 
-  it("batches year-count queries instead of returning zero for large watchlists (#3477)", async () => {
-    const companyIds = Array.from({ length: 99 }, (_, i) => makeUuid(i + 1));
-    mocks.tsSearch.mockResolvedValue({ found: 5, hits: [] });
-
-    const count = await getWatchlistPostingYearCount({
-      companyIds,
-    });
-
-    expect(mocks.tsSearch.mock.calls.length).toBeGreaterThan(1);
-    expect(count).toBe(mocks.tsSearch.mock.calls.length * 5);
-    for (const [params] of mocks.tsSearch.mock.calls) {
-      expect(typesenseQueryStringLength(params)).toBeLessThan(4000);
-      const filter = (params as { filter_by?: string }).filter_by ?? "";
-      const idsInFilter = filter.match(/[0-9a-f-]{36}/g) ?? [];
-      expect(idsInFilter.length).toBeLessThan(companyIds.length);
-    }
-    expect(mocks.dbExecute).not.toHaveBeenCalled();
-  });
-
-  it("includes work mode and employment type in SSR active and year counts", async () => {
-    const combinedFilter =
-      "location_types:[remote] && employment_type:[full_time]";
-    mocks.buildFilterString.mockReturnValueOnce(combinedFilter);
-    mocks.tsSearch
-      .mockResolvedValueOnce({ found: 11, hits: [] })
-      .mockResolvedValueOnce({ found: 27, hits: [] });
-
-    const result = await getWatchlistPostingDisplayCounts({
-      id: "watchlist-1",
-      slug: "remote-full-time",
-      title: "Remote full-time",
-      isPublic: true,
-      alertsEnabled: false,
-      filters: {
-        workMode: ["remote"],
-        employmentType: ["full_time"],
-      },
-      sourceWatchlistId: null,
-      createdAt: "2026-01-01T00:00:00.000Z",
-      owner: {
-        id: "user-1",
-        username: "alice",
-        displayUsername: null,
-        name: "Alice",
-      },
-      companies: [
-        {
-          id: "11111111-1111-1111-1111-111111111111",
-          name: "Example",
-          slug: "example",
-          icon: null,
-        },
-      ],
-    });
-
-    expect(result).toEqual({ activeJobs: 11, yearJobs: 27 });
-    expect(mocks.buildFilterString).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workMode: ["remote"],
-        employmentTypes: ["full_time"],
-      }),
-    );
-    expect(mocks.tsSearch).toHaveBeenCalledTimes(2);
-    for (const [params] of mocks.tsSearch.mock.calls) {
-      expect((params as { filter_by: string }).filter_by).toContain(combinedFilter);
-    }
-  });
 });
