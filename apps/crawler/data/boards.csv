@@ -7081,6 +7081,7 @@ sola,sola-ashby,https://jobs.ashbyhq.com/sola,ashby,"{""token"": ""sola""}",skip
 solana-foundation,solana-foundation-careers,https://jobs.ashbyhq.com/Solana%20Foundation,ashby,"{""token"": ""Solana Foundation""}",skip,
 solar-foods,solar-foods-careers,https://solarfoods.com/careers/,dom,"{""render"": true, ""url_filter"": ""recright\\.com/careers/en/solar-foods/(?!open-application-)""}",api_sniffer,"{""fields"": {""title"": ""title"", ""description"": ""description"", ""locations"": ""location""}}"
 solaris,solaris-careers,https://job-boards.greenhouse.io/solarisbank,greenhouse,"{""token"": ""solarisbank""}",skip,
+soleal,soleal-careers,https://soleal.ch/stellenangebote/,sitemap,"{""sitemap_url"": ""https://soleal.ch/sitemap_index.xml"", ""url_filter"": ""^https://soleal[.]ch/jobs/(?!mbi-mbo-kandidat-in-gesucht/$)[a-z0-9-]+/$""}",json-ld,"{""fallback"": {""type"": ""dom"", ""config"": {""steps"": [{""tag"": ""h1"", ""field"": ""title""}], ""defaults_by_regex"": [{""field"": ""title"", ""pattern"": ""(?i)\\(\\s*100\\s*%\\s*\\)\\s*$"", ""defaults"": {""employment_type"": ""full_time""}}]}}}"
 solera-health,solera-health-greenhouse,https://job-boards.greenhouse.io/solera,greenhouse,"{""token"": ""solera""}",skip,
 solid-power,solid-power-greenhouse,https://job-boards.greenhouse.io/solidpower,greenhouse,"{""token"": ""solidpower""}",skip,
 solidroad,solidroad-careers,https://jobs.ashbyhq.com/solidroad,ashby,"{""token"": ""solidroad""}",skip,
