@@ -129,11 +129,9 @@ def sync_harness(host_source: str) -> str:
             "OWNER=colophon-group",
             f"REVISION={REVISION}",
             'ALLOW_BOARD_DISABLES="$TEST_ALLOWANCE"',
-            'RUNTIME_ENV_ROOT="$TEST_RUNTIME_ENV_ROOT"',
             'ACTIVE_IMAGE_REF="$TEST_IMAGE"',
-            'RUNTIME_ENV=""',
             'NAME=""',
-            function(host_source, "build_runtime_env"),
+            function(host_source, "read_exact_value"),
             function(host_source, "check_board_disables"),
             "board_check_status=0",
             'check_board_disables "$TEST_GENERATION" || board_check_status=$?',
@@ -179,20 +177,13 @@ def main() -> None:
         generation = root / "generation"
         stage_csvs(generation / "data")
         (generation / "environment.env").write_text(
-            f"LOCAL_DATABASE_URL={database_url}\n"
-            "TYPESENSE_HOST=fixture.invalid\n"
-            "TYPESENSE_PORT=8108\n"
-            "TYPESENSE_PROTOCOL=https\n"
-            "TYPESENSE_OPERATIONS_KEY=fixture\n"
+            f"LOCAL_DATABASE_URL={database_url}\nTYPESENSE_OPERATIONS_KEY=fixture\n"
         )
-        runtime_env_root = root / "runtime-env"
-        runtime_env_root.mkdir()
         environment = {
             **os.environ,
             "TEST_IMAGE": image,
             "TEST_DATA": str(forward),
             "TEST_GENERATION": str(generation),
-            "TEST_RUNTIME_ENV_ROOT": str(runtime_env_root),
             "LOCAL_DATABASE_URL": database_url,
         }
         cases = (
@@ -235,7 +226,6 @@ def main() -> None:
                         in result.stderr
                     ), context
                 assert database.enabled() == enabled, context
-                assert list(runtime_env_root.iterdir()) == [], context
                 print(
                     f"{caller} {label}: exit {result.returncode} "
                     + json.dumps(event, sort_keys=True)

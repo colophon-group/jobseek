@@ -222,8 +222,8 @@ verify_release_generation() {
 
 load_committed_release() {
   local bridge_format
-  resolve_active_release
-  verify_release_generation "$ACTIVE_RELEASE"
+  resolve_active_release || return 1
+  verify_release_generation "$ACTIVE_RELEASE" || return 1
   [[ -f "$DEPLOY_ENV" && ! -L "$DEPLOY_ENV" ]] || return 1
   if cmp -s \
     <(sed '/^COMPOSE_FILE=/d' "$DEPLOY_ENV") \
@@ -254,7 +254,7 @@ load_committed_release() {
 verify_runtime_contract() {
   local expected="$1" file mismatch=0
   local -a values=()
-  load_committed_release
+  load_committed_release || return 1
   for file in "$ACTIVE_RELEASE/environment.env" "$ACTIVE_RELEASE/success.env"; do
     mapfile -t values < <(sed -n 's/^JOBSEEK_RUNTIME_CONTRACT_SHA256=//p' "$file")
     if (( ${#values[@]} == 0 )); then
@@ -279,7 +279,7 @@ verify_runtime_contract() {
 active_data_contract_matches() {
   local expected="$1" committed
   [[ "$ACTIVE_RELEASE_FORMAT" == 3 ]] || return 1
-  committed="$(read_exact_value "$ACTIVE_RELEASE/release.manifest" DATA_CONTRACT_SHA256)"
+  committed="$(read_exact_value "$ACTIVE_RELEASE/release.manifest" DATA_CONTRACT_SHA256)" || return 1
   [[ "$committed" == "$expected" ]]
 }
 
@@ -345,18 +345,18 @@ build_runtime_env() {
       return 1
     }
   fi
-  RUNTIME_ENV="$(mktemp "${RUNTIME_ENV_ROOT}/jobseek-csv-sync-env.XXXXXX")"
-  chmod 0600 "$RUNTIME_ENV"
+  RUNTIME_ENV="$(mktemp "${RUNTIME_ENV_ROOT}/jobseek-csv-sync-env.XXXXXX")" || return 1
+  chmod 0600 "$RUNTIME_ENV" || return 1
   for key in "${required_env[@]}"; do
     mapfile -t matches < <(grep -E "^${key}=" "$release/environment.env" || true)
     if (( ${#matches[@]} != 1 )) || [[ -z "${matches[0]#*=}" ]]; then
       echo "ERROR: committed CSV sync variable ${key} is missing or duplicated" >&2
       return 1
     fi
-    printf '%s\n' "${matches[0]}" >>"$RUNTIME_ENV"
+    printf '%s\n' "${matches[0]}" >>"$RUNTIME_ENV" || return 1
   done
   if [[ "$maintenance_backend" == legacy ]] && (( ${#retained_web_database_urls[@]} == 1 )); then
-    printf 'WEB_DATABASE_URL=%s\n' "$retained_web_database_url" >>"$RUNTIME_ENV"
+    printf 'WEB_DATABASE_URL=%s\n' "$retained_web_database_url" >>"$RUNTIME_ENV" || return 1
   fi
   printf '%s\n' \
     'CRAWLER_DB_ROLE=csv-sync' \
@@ -365,9 +365,18 @@ build_runtime_env() {
     'CRAWLER_DB_POOL_IDLE_SECONDS=60' >>"$RUNTIME_ENV"
 }
 
+# The shell that syncs or checks a release runs this when it exits, so a failure
+# or a signal leaves neither the container nor the credentials file behind.
+release_sync_resources() {
+  [[ -z "$NAME" ]] || docker rm -f "$NAME" >/dev/null 2>&1 || true
+  [[ -z "$RUNTIME_ENV" ]] || rm -f "$RUNTIME_ENV" || true
+  NAME=""
+  RUNTIME_ENV=""
+}
+
 sync_release_data() {
   local release="$1" role="${2:-csv-sync}" image data_args=() maintenance_backend
-  verify_release_generation "$release"
+  verify_release_generation "$release" || return 1
   image="$ACTIVE_IMAGE_REF"
   if [[ "$ACTIVE_RELEASE_FORMAT" == 3 ]]; then
     data_args=(-v "$ACTIVE_DATA_DIR:/app/data:ro")
@@ -388,22 +397,22 @@ sync_release_data() {
     }
     command_args+=(--require-native)
   fi
-  build_runtime_env "$release" "$maintenance_backend"
+  build_runtime_env "$release" "$maintenance_backend" || return 1
   NAME="crawler-csv-data-sync-${BASHPID}"
   docker run --rm --name "$NAME" --env-file "$RUNTIME_ENV" --network host \
     "${data_args[@]}" -e "CRAWLER_DB_ROLE=$role" "$image" \
-    "${command_args[@]}"
-  rm -f "$RUNTIME_ENV"
+    "${command_args[@]}" || return
+  rm -f "$RUNTIME_ENV" || return 1
   RUNTIME_ENV=""
   NAME=""
 }
 
 # Read-only preflight under the mutation lock: the active image counts the
-# enabled boards a sync of the candidate CSVs would disable. Exit status 65 is
-# a refusal. Called with || so errexit is off here; every step returns
-# explicitly.
+# enabled boards a sync of the candidate CSVs would disable. The container gets
+# only the crawler database URL. Exit status 65 is a refusal. Called with || so
+# errexit is off here; every step returns explicitly.
 check_board_disables() {
-  local generation="$1" status=0
+  local generation="$1" database_url
   local -a command_args=(
     go-typesense-exporter --sync-registry --check-board-disables
     --refusal-dispatch "gh workflow run sync-data.yml -R ${OWNER}/jobseek -f revision=${REVISION}"
@@ -411,39 +420,42 @@ check_board_disables() {
   if [[ -n "$ALLOW_BOARD_DISABLES" ]]; then
     command_args+=(--allow-board-disables "$ALLOW_BOARD_DISABLES")
   fi
-  build_runtime_env "$generation" native || return 1
+  database_url="$(read_exact_value "$generation/environment.env" LOCAL_DATABASE_URL)" || return 1
+  [[ -n "$database_url" ]] || return 1
   NAME="crawler-csv-board-disable-check-${BASHPID}"
-  docker run --rm --name "$NAME" --env-file "$RUNTIME_ENV" --network host \
-    -v "$generation/data:/app/data:ro" -e CRAWLER_DB_ROLE=csv-sync-check \
-    "$ACTIVE_IMAGE_REF" "${command_args[@]}" || status=$?
-  rm -f "$RUNTIME_ENV" || return 1
-  RUNTIME_ENV=""
+  LOCAL_DATABASE_URL="$database_url" docker run --rm --name "$NAME" --network host \
+    -v "$generation/data:/app/data:ro" \
+    -e LOCAL_DATABASE_URL -e CRAWLER_DB_ROLE=csv-sync-check \
+    "$ACTIVE_IMAGE_REF" "${command_args[@]}" || return
   NAME=""
-  return "$status"
 }
 
 write_journal() {
   local state="$1" previous="$2" target="$3" action="${4:-restore-previous}" temporary
   [[ "$action" == restore-previous || "$action" == promote-target ]] || return 1
-  temporary="$(mktemp "${PUBLICATION_JOURNAL}.XXXXXX")"
+  temporary="$(mktemp "${PUBLICATION_JOURNAL}.XXXXXX")" || return 1
   printf '%s\n' \
     'PUBLICATION_FORMAT_VERSION=1' \
     "SYNC_SUCCEEDED=$state" \
     "RECOVERY_ACTION=$action" \
     "PREVIOUS_RELEASE=$previous" \
-    "TARGET_RELEASE=$target" >"$temporary"
-  chmod 0600 "$temporary"
+    "TARGET_RELEASE=$target" >"$temporary" || return 1
+  chmod 0600 "$temporary" || return 1
   env -i "$NATIVE_DEPLOY_TOOLS" journal-publish \
     "$temporary" "$PUBLICATION_JOURNAL" "$DEPLOY_DIR"
 }
 
 clear_journal() {
-  rm -f -- "$PUBLICATION_JOURNAL"
+  rm -f -- "$PUBLICATION_JOURNAL" || return 1
   env -i "$NATIVE_DEPLOY_TOOLS" directory-fsync "$DEPLOY_DIR"
 }
 
 recover_publication() (
   set -euo pipefail
+  trap release_sync_resources EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   local state action previous target selected
   [[ -e "$PUBLICATION_JOURNAL" ]] || return 0
   [[ -f "$PUBLICATION_JOURNAL" && ! -L "$PUBLICATION_JOURNAL" && \
@@ -745,9 +757,9 @@ discard_candidate_generation() {
   [[ "$generation" == "$ACTIVE_RELEASE_ROOT/data-${REVISION}."* && \
     "${generation#"$ACTIVE_RELEASE_ROOT/"}" =~ ^data-${REVISION}\.[A-Za-z0-9]+$ && \
     -d "$generation" && ! -L "$generation" ]] || return 1
-  resolve_active_release
+  resolve_active_release || return 1
   [[ "$generation" != "$ACTIVE_RELEASE" ]] || return 1
-  rm -rf -- "$generation"
+  rm -rf -- "$generation" || return 1
   env -i "$NATIVE_DEPLOY_TOOLS" directory-fsync "$ACTIVE_RELEASE_ROOT"
 }
 
@@ -759,7 +771,7 @@ discard_bootstrap_candidate() {
   fi
   [[ -d "$CANDIDATE_ROOT" && ! -L "$CANDIDATE_ROOT" && \
     -d "$candidate" && ! -L "$candidate" ]] || return 1
-  rm -rf -- "$candidate"
+  rm -rf -- "$candidate" || return 1
   env -i "$NATIVE_DEPLOY_TOOLS" directory-fsync "$CANDIDATE_ROOT"
 }
 
@@ -767,8 +779,7 @@ cleanup() {
   local status="$?" recovery_status
   trap - EXIT HUP INT TERM
   set +e
-  [[ -z "$NAME" ]] || docker rm -f "$NAME" >/dev/null 2>&1
-  [[ -z "$RUNTIME_ENV" ]] || rm -f "$RUNTIME_ENV"
+  release_sync_resources
   if (( PUBLICATION_ARMED )); then
     # A plain call keeps errexit active inside the recovery subshell; on the
     # left of || bash would ignore it and clear the journal after a failure.

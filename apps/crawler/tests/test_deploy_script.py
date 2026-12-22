@@ -788,6 +788,8 @@ def _install_csv_host_docker(binary_dir: Path) -> None:
         "    check_log = os.environ.get('TEST_CSV_CHECK_ARGS_LOG')\n"
         "    order_log = os.environ.get('TEST_CSV_RUN_ORDER_LOG')\n"
         "    if check_log: Path(check_log).write_text('\\n'.join(args) + '\\n')\n"
+        "    env_log = os.environ.get('TEST_CSV_CHECK_ENV_LOG')\n"
+        "    if env_log: Path(env_log).write_text(os.environ.get('LOCAL_DATABASE_URL', ''))\n"
         "    if order_log:\n"
         "        with open(order_log, 'a') as handle: handle.write('check\\n')\n"
         "    sys.exit(int(os.environ.get('TEST_CSV_CHECK_EXIT', '0')))\n"
@@ -816,7 +818,7 @@ def _install_csv_host_docker(binary_dir: Path) -> None:
         "        if loosen: os.chmod(loosen, 0o640)\n"
         "        sys.exit(1)\n"
         "elif args[:2] == ['rm', '-f']:\n"
-        "    pass\n"
+        "    sys.exit(int(os.environ.get('TEST_CSV_REMOVE_EXIT', '0')))\n"
         "else:\n"
         "    raise AssertionError(args)\n",
     )
@@ -1170,6 +1172,8 @@ def _run_failed_csv_publication(
     runs_log = tmp_path / "sync-runs.log"
     env["TEST_CSV_SYNC_RUNS_LOG"] = str(runs_log)
     env["TEST_CSV_SYNC_FAIL_ROLES"] = fail_roles
+    # The container of a failed run is already gone, so removing it fails too.
+    env["TEST_CSV_REMOVE_EXIT"] = "1"
     if loosen_previous:
         env["TEST_CSV_SYNC_LOOSEN_ON_FAILURE"] = str(previous / "environment.env")
     bash = "/opt/homebrew/bin/bash" if Path("/opt/homebrew/bin/bash").exists() else "bash"
@@ -1212,6 +1216,7 @@ def test_failed_csv_publication_recovery_keeps_journal(tmp_path: Path) -> None:
     assert runs[1:] == [f"recovery-sync {previous / 'data'}"]
     assert journal.exists()
     assert active.resolve() == previous
+    assert list(tmp_path.glob("jobseek-csv-sync-env.*")) == []
 
 
 def test_failed_csv_publication_recovery_never_mounts_target_data(tmp_path: Path) -> None:
@@ -1367,6 +1372,7 @@ def _csv_board_check_case(tmp_path: Path) -> tuple[list[str], dict[str, str], Pa
 def test_csv_publication_board_disable_refusal_writes_no_journal(tmp_path: Path) -> None:
     command, env, release_root, current, active = _csv_board_check_case(tmp_path)
     env["TEST_CSV_CHECK_EXIT"] = "65"
+    env["TEST_CSV_CHECK_ENV_LOG"] = str(tmp_path / "check-env.log")
 
     result = subprocess.run(command, check=False, capture_output=True, text=True, env=env)
 
@@ -1377,8 +1383,16 @@ def test_csv_publication_board_disable_refusal_writes_no_journal(tmp_path: Path)
     assert list(release_root.glob("data-*")) == []
     assert not (tmp_path / "sync-args.log").exists()
     assert (tmp_path / "run-order.log").read_text().splitlines() == ["check"]
-    assert list(tmp_path.glob("jobseek-csv-sync-env.*")) == []
     arguments = (tmp_path / "check-args.log").read_text().splitlines()
+    assert "--env-file" not in arguments
+    assert [arguments[i + 1] for i, item in enumerate(arguments) if item == "-e"] == [
+        "LOCAL_DATABASE_URL",
+        "CRAWLER_DB_ROLE=csv-sync-check",
+    ]
+    database_url = (tmp_path / "check-env.log").read_text()
+    assert database_url
+    assert f"LOCAL_DATABASE_URL={database_url}\n" in (current / "environment.env").read_text()
+    assert database_url not in "\n".join(arguments)
     image = arguments[arguments.index("go-typesense-exporter") - 1]
     assert f"CRAWLER_IMAGE_REF={image}\n" in (current / "environment.env").read_text()
     assert arguments[arguments.index("go-typesense-exporter") :] == [
@@ -1457,10 +1471,9 @@ def test_csv_board_disable_check_runs_under_lock_before_journal() -> None:
     function = sync_host[
         sync_host.index("check_board_disables() {") : sync_host.index("write_journal() {")
     ]
-    assert 'build_runtime_env "$generation" native || return 1' in function
+    assert "build_runtime_env" not in function
     assert '"$ACTIVE_IMAGE_REF"' in function
     assert '-v "$generation/data:/app/data:ro"' in function
-    assert 'rm -f "$RUNTIME_ENV" || return 1' in function
 
 
 def test_board_disable_allowance_inputs_reach_both_publication_paths() -> None:
