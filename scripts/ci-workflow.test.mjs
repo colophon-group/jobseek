@@ -837,6 +837,18 @@ test("runtime taxonomies and contract derivation require crawler version gates",
   assert.match(workflow, /id: filter-combined[\s\S]*CRAWLER_RUNTIME_BOUNDARY/);
 });
 
+test("every CI run validates the registry CSVs with both validators", () => {
+  const dataValidationJob = jobBlock("data-validation");
+  // No selector: a pull request that changes only registry data must run it too.
+  assert.doesNotMatch(dataValidationJob, /\n    (?:if|needs):/);
+  assert.match(dataValidationJob, /\n      - run: python scripts\/validate_data_csv\.py\n/);
+  assert.match(
+    dataValidationJob,
+    /\n        run: uv run --frozen pytest -q tests\/test_inspect\.py::test_real_csvs_validate\n/,
+  );
+  assert.match(jobBlock("required-ci"), /\n          requireSuccess\("data-validation"\);\n/);
+});
+
 test("CSV sync host script changes select crawler CI and the installed image", () => {
   const result = runClassifyPrPaths({
     files: ["scripts/crawler-csv-sync-host.sh"],
