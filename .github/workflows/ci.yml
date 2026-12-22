@@ -157,6 +157,7 @@ jobs:
     outputs:
       code: ${{ steps.manual-default.outputs.code || steps.manual-pr.outputs.code || steps.filter-combined.outputs.code }}
       crawler_code: ${{ steps.manual-default.outputs.crawler_code || steps.manual-pr.outputs.crawler_code || steps.filter-combined.outputs.crawler_code }}
+      crawler_image: ${{ steps.manual-default.outputs.crawler_image || steps.manual-pr.outputs.crawler_image || steps.filter-combined.outputs.crawler_image }}
       feed_reader: ${{ steps.manual-default.outputs.feed_reader || steps.manual-pr.outputs.feed_reader || steps.filter.outputs.feed_reader }}
       boards_csv: ${{ steps.manual-default.outputs.boards_csv || steps.manual-pr.outputs.boards_csv || steps.filter.outputs.boards_csv }}
       company_reference: ${{ steps.manual-default.outputs.company_reference || steps.manual-pr.outputs.company_reference || steps.filter.outputs.company_reference }}
@@ -175,6 +176,7 @@ jobs:
             echo "company_reference=true"
             echo "code=true"
             echo "crawler_code=false"
+            echo "crawler_image=false"
             echo "feed_reader=false"
             echo "boards_csv=false"
             echo "is_pr=false"
@@ -253,12 +255,20 @@ jobs:
           else
             echo 'code=false' >>"$GITHUB_OUTPUT"
           fi
-          if [[ "$CRAWLER_CODE" == true || "$CRAWLER_RUNTIME_BOUNDARY" == true || \
-            "$CRAWLER_HOST_SCRIPTS" == true ]]; then
-            echo 'crawler_code=true' >>"$GITHUB_OUTPUT"
-          else
-            echo 'crawler_code=false' >>"$GITHUB_OUTPUT"
+          crawler_code=false
+          if [[ "$CRAWLER_CODE" == true || "$CRAWLER_RUNTIME_BOUNDARY" == true ]]; then
+            crawler_code=true
           fi
+          # Host scripts are tested against the installed image but are not part of
+          # it, so they do not select the VERSION check.
+          crawler_image="$crawler_code"
+          if [[ "$CRAWLER_HOST_SCRIPTS" == true ]]; then
+            crawler_image=true
+          fi
+          {
+            echo "crawler_code=$crawler_code"
+            echo "crawler_image=$crawler_image"
+          } >>"$GITHUB_OUTPUT"
 
   test-feed-reader-pg16:
     name: Test Feed Reader on PostgreSQL 16
@@ -678,7 +688,7 @@ jobs:
   crawler-image:
     name: Build Crawler Browser Image
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.is_pr == 'true' && needs.changes.outputs.crawler_code == 'true'
+    if: github.event_name == 'pull_request' && needs.changes.outputs.is_pr == 'true' && needs.changes.outputs.crawler_image == 'true'
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -2286,6 +2296,7 @@ jobs:
           const eventName = process.env.EVENT_NAME;
           const code = needs.changes?.outputs?.code === "true";
           const crawlerCode = needs.changes?.outputs?.crawler_code === "true";
+          const crawlerImage = needs.changes?.outputs?.crawler_image === "true";
           const feedReader = needs.changes?.outputs?.feed_reader === "true";
           const companyReference = needs.changes?.outputs?.company_reference === "true";
           const boardsCsv = needs.changes?.outputs?.boards_csv === "true";
@@ -2316,7 +2327,7 @@ jobs:
           requireSuccess("test-go-typesense-exporter", crawlerCode);
           requireSuccess("test-go-dom-extractor", crawlerCode);
           requireSuccess("dependency-review", eventName === "pull_request" && code);
-          requireSuccess("crawler-image", eventName === "pull_request" && isPr && crawlerCode);
+          requireSuccess("crawler-image", eventName === "pull_request" && isPr && crawlerImage);
 
           for (const job of [
             "lint-web",

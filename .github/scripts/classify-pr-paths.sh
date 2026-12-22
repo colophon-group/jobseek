@@ -47,8 +47,7 @@ is_crawler_code_path() {
       apps/crawler/data/seniority.csv | \
       apps/crawler/data/technologies.csv | \
       scripts/derive-crawler-runtime-contract.mjs | \
-      scripts/verify-crawler-release-bridge.py | \
-      scripts/crawler-csv-sync-host.sh)
+      scripts/verify-crawler-release-bridge.py)
       return 0
       ;;
   esac
@@ -66,6 +65,11 @@ is_crawler_code_path() {
   esac
 
   return 0
+}
+
+# Tested against the installed crawler image, but not part of it.
+is_crawler_host_script_path() {
+  [[ "$1" == scripts/crawler-csv-sync-host.sh ]]
 }
 
 is_feed_reader_path() {
@@ -104,6 +108,7 @@ is_company_reference_path() {
 company_reference=false
 code=false
 crawler_code=false
+crawler_image=false
 feed_reader=false
 boards_csv=false
 
@@ -125,6 +130,11 @@ while IFS= read -r file; do
 
   if is_crawler_code_path "$file"; then
     crawler_code=true
+    crawler_image=true
+  fi
+
+  if is_crawler_host_script_path "$file"; then
+    crawler_image=true
   fi
 
   if is_feed_reader_path "$file"; then
@@ -159,6 +169,7 @@ fi
 emit "company_reference" "$company_reference"
 emit "code" "$code"
 emit "crawler_code" "$crawler_code"
+emit "crawler_image" "$crawler_image"
 emit "feed_reader" "$feed_reader"
 emit "boards_csv" "$boards_csv"
 emit "codeql" "$code"
