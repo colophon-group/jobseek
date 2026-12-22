@@ -837,27 +837,70 @@ test("runtime taxonomies and contract derivation require crawler version gates",
   assert.match(workflow, /id: filter-combined[\s\S]*CRAWLER_RUNTIME_BOUNDARY/);
 });
 
-test("CSV sync host script changes select crawler CI and the installed image", () => {
+test("CSV sync host script changes select the installed image but no version bump", () => {
   const result = runClassifyPrPaths({
     files: ["scripts/crawler-csv-sync-host.sh"],
     baseRef: "main",
   });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.outputs, /^code=true$/m);
-  assert.match(result.outputs, /^crawler_code=true$/m);
+  assert.match(result.outputs, /^crawler_code=false$/m);
+  assert.match(result.outputs, /^crawler_image=true$/m);
   assert.match(
     workflow,
     /crawler_host_scripts:\n\s+- 'scripts\/crawler-csv-sync-host\.sh'/,
-  );
-  assert.match(
-    workflow,
-    /id: filter-combined[\s\S]*CRAWLER_HOST_SCRIPTS: \$\{\{ steps\.filter\.outputs\.crawler_host_scripts \}\}[\s\S]*"\$CRAWLER_HOST_SCRIPTS" == true \]\]; then\n\s+echo 'crawler_code=true'/,
   );
   const crawlerImageJob = jobBlock("crawler-image");
   assert.match(
     crawlerImageJob,
     /name: Prove board-disable check callers against the installed image\n[\s\S]*?JOBSEEK_TEST_CRAWLER_IMAGE: jobseek-crawler-slim-ci:pr\n[\s\S]*?JOBSEEK_TEST_POSTGRES_CONTAINER: \$\{\{ job\.services\.postgres\.id \}\}\n\s+run: python3 apps\/crawler\/scripts\/verify-board-disable-check-image\.py/,
   );
+});
+
+test("CI combines path filters into the code, crawler and image selectors", () => {
+  const step = jobBlock("changes").match(
+    /id: filter-combined\n[\s\S]*?\n        run: \|\n((?: {10}.*(?:\n|$)|\n)+)/,
+  );
+  assert.ok(step, "missing filter-combined script");
+  const script = step[1].replace(/^ {10}/gm, "");
+  const select = (inputs) => {
+    const dir = mkdtempSync(join(tmpdir(), "filter-combined-"));
+    const output = join(dir, "github-output");
+    const result = spawnSync("bash", ["-c", script], {
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_OUTPUT: output,
+        CODE: "false",
+        CRAWLER_CODE: "false",
+        CRAWLER_RUNTIME_BOUNDARY: "false",
+        CRAWLER_HOST_SCRIPTS: "false",
+        ...inputs,
+      },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const outputs = readFileSync(output, "utf8").trim().split("\n");
+    rmSync(dir, { recursive: true, force: true });
+    return outputs;
+  };
+
+  assert.deepEqual(select({}), [
+    "code=false",
+    "crawler_code=false",
+    "crawler_image=false",
+  ]);
+  assert.deepEqual(select({ CODE: "true", CRAWLER_HOST_SCRIPTS: "true" }), [
+    "code=true",
+    "crawler_code=false",
+    "crawler_image=true",
+  ]);
+  for (const input of ["CRAWLER_CODE", "CRAWLER_RUNTIME_BOUNDARY"]) {
+    assert.deepEqual(select({ CODE: "true", [input]: "true" }), [
+      "code=true",
+      "crawler_code=true",
+      "crawler_image=true",
+    ]);
+  }
 });
 
 test("PR-context CI gates distinguish pull requests from dispatched PRs", () => {
@@ -873,7 +916,7 @@ test("PR-context CI gates distinguish pull requests from dispatched PRs", () => 
   assert.match(changesJob, /echo "base_ref=\$BASE_REF"/);
   assert.match(
     crawlerImageJob,
-    /if: github\.event_name == 'pull_request' && needs\.changes\.outputs\.is_pr == 'true' && needs\.changes\.outputs\.crawler_code == 'true'/,
+    /if: github\.event_name == 'pull_request' && needs\.changes\.outputs\.is_pr == 'true' && needs\.changes\.outputs\.crawler_image == 'true'/,
   );
   assert.match(crawlerImageJob, /docker\/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069/);
   assert.match(crawlerImageJob, /docker\/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc/);
@@ -912,7 +955,7 @@ test("PR-context CI gates distinguish pull requests from dispatched PRs", () => 
   assert.match(requiredCiJob, /const isPr = needs\.changes\?\.outputs\?\.is_pr === "true"/);
   assert.match(
     requiredCiJob,
-    /requireSuccess\("crawler-image", eventName === "pull_request" && isPr && crawlerCode\)/,
+    /requireSuccess\("crawler-image", eventName === "pull_request" && isPr && crawlerImage\)/,
   );
   assert.match(requiredCiJob, /requireSuccess\("version-check", isPr && crawlerCode\)/);
   assert.match(requiredCiJob, /requireSuccess\("probe-new-boards", isPr && boardsCsv\)/);
