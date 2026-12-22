@@ -1939,8 +1939,19 @@ jobs:
           go-version-file: apps/crawler/go/typesense-exporter/go.mod
           cache-dependency-path: apps/crawler/go/typesense-exporter/go.sum
 
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        with:
+          enable-cache: true
+          prune-cache: true
+          cache-dependency-glob: "apps/crawler/uv.lock"
+
       - run: python scripts/validate_data_csv.py
         working-directory: apps/crawler
+
+      # Test Crawler also runs this, but registry-only changes do not select it.
+      - name: Validate the registry with the crawler's own rules
+        working-directory: apps/crawler
+        run: uv run --frozen pytest -q tests/test_inspect.py::test_real_csvs_validate
 
       - name: Validate prepared native registry in scratch PostgreSQL
         env:
