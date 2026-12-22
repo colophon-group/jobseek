@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"embed"
@@ -8,63 +9,169 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5"
+	"io/fs"
 	"os"
+	"path"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 //go:embed local-migrations/*.sql local-migrations/manifest.json
 var localMigrationFiles embed.FS
 
+const (
+	localMigrationSchema   = "jobseek.local-schema-migrations/v2"
+	localMigrationSplit    = "-- split-statement"
+	localMigrationRepair   = "phantom-chunks.sql"
+	localMigrationLedger   = "alembic_version"
+	localMigrationMaxCount = 9999
+)
+
+// localMigration is one manifest entry. Statements are read from File and
+// split on lines that equal localMigrationSplit.
 type localMigration struct {
-	ID, Previous, File, SHA256, Special string
-	Statements                          []string
-	StatementsSHA256                    string `json:"statements_sha256"`
-	RepairSHA256                        string `json:"repair_sha256"`
-	Chunk                               int
-	MaxIterations                       int    `json:"max_iterations"`
-	IndexName                           string `json:"index_name"`
+	ID            string   `json:"id"`
+	File          string   `json:"file"`
+	SHA256        string   `json:"sha256"`
+	Special       string   `json:"special"`
+	RepairSHA256  string   `json:"repair_sha256,omitempty"`
+	Chunk         int      `json:"chunk,omitempty"`
+	MaxIterations int      `json:"max_iterations,omitempty"`
+	IndexName     string   `json:"index_name,omitempty"`
+	Statements    []string `json:"-"`
 }
 type localMigrationManifest struct {
-	Schema, Head string
-	Revisions    []localMigration
-	SourceHashes map[string]string `json:"source_hashes"`
+	Schema    string           `json:"schema"`
+	Head      string           `json:"head"`
+	Revisions []localMigration `json:"revisions"`
 }
 
 func loadLocalMigrations() (localMigrationManifest, error) {
+	return loadLocalMigrationsFrom(localMigrationFiles, "local-migrations")
+}
+
+// loadLocalMigrationsFrom validates the chain in dir: revisions are numbered
+// 0001, 0002, ... without gaps, every file matches its manifest digest, every
+// SQL file in dir is listed, autocommit scopes are closed, and each revision
+// ends by stamping its own ID into the ledger.
+func loadLocalMigrationsFrom(files fs.FS, dir string) (localMigrationManifest, error) {
 	var manifest localMigrationManifest
-	body, err := localMigrationFiles.ReadFile("local-migrations/manifest.json")
-	if err != nil || json.Unmarshal(body, &manifest) != nil || manifest.Schema != "jobseek.local-schema-migrations/v1" || len(manifest.Revisions) == 0 {
+	body, err := fs.ReadFile(files, path.Join(dir, "manifest.json"))
+	if err != nil {
 		return manifest, errors.New("local migration manifest invalid")
 	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&manifest) != nil || manifest.Schema != localMigrationSchema || len(manifest.Revisions) == 0 || len(manifest.Revisions) > localMigrationMaxCount {
+		return manifest, errors.New("local migration manifest invalid")
+	}
+	listed := map[string]bool{}
 	previous := ""
-	for _, revision := range manifest.Revisions {
-		if len(revision.ID) != 4 || revision.ID < "0001" || revision.Previous != previous || revision.File != revision.ID+".sql" || revision.Special != "" && revision.Special != "phantom-chunks" && revision.Special != "location-name-index" {
-			return manifest, errors.New("local migration chain invalid")
+	for i := range manifest.Revisions {
+		revision := &manifest.Revisions[i]
+		if revision.ID != fmt.Sprintf("%04d", i+1) || revision.File != revision.ID+".sql" || revision.Special != "" && revision.Special != "phantom-chunks" && revision.Special != "location-name-index" {
+			return manifest, fmt.Errorf("local migration chain invalid at %s", revision.ID)
 		}
-		body, err := localMigrationFiles.ReadFile("local-migrations/" + revision.File)
-		digest := sha256.Sum256(body)
-		if err != nil || hex.EncodeToString(digest[:]) != revision.SHA256 {
-			return manifest, errors.New("local migration SQL identity invalid")
+		body, err := fs.ReadFile(files, path.Join(dir, revision.File))
+		if err != nil || sha256Hex(body) != revision.SHA256 {
+			return manifest, fmt.Errorf("local migration %s SQL identity invalid", revision.ID)
 		}
-		statements := sha256.Sum256([]byte(strings.Join(revision.Statements, "\x00")))
-		if len(revision.Statements) == 0 || hex.EncodeToString(statements[:]) != revision.StatementsSHA256 {
-			return manifest, errors.New("local migration statement identity invalid")
+		listed[revision.File] = true
+		statements, err := splitLocalMigration(string(body))
+		if err != nil {
+			return manifest, fmt.Errorf("local migration %s %v", revision.ID, err)
 		}
+		if statements[len(statements)-1] != localMigrationStamp(revision.ID, previous) {
+			return manifest, fmt.Errorf("local migration %s does not end with its ledger stamp", revision.ID)
+		}
+		revision.Statements = statements
 		if revision.Special == "phantom-chunks" {
-			body, err := localMigrationFiles.ReadFile("local-migrations/phantom-chunks.sql")
-			sum := sha256.Sum256(body)
-			if err != nil || hex.EncodeToString(sum[:]) != revision.RepairSHA256 {
+			body, err := fs.ReadFile(files, path.Join(dir, localMigrationRepair))
+			if err != nil || sha256Hex(body) != revision.RepairSHA256 {
 				return manifest, errors.New("local repair statement identity invalid")
 			}
+			listed[localMigrationRepair] = true
 		}
 		previous = revision.ID
 	}
 	if previous != manifest.Head {
 		return manifest, errors.New("local migration head invalid")
 	}
+	entries, err := fs.ReadDir(files, dir)
+	if err != nil {
+		return manifest, errors.New("local migration directory unreadable")
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".sql") && !listed[entry.Name()] {
+			return manifest, fmt.Errorf("local migration file %s is not in the manifest", entry.Name())
+		}
+	}
 	return manifest, nil
+}
+
+// splitLocalMigration returns the statements of one migration file. Each
+// statement is executed with one Exec call, so DO bodies and functions need
+// no special quoting. The statements "COMMIT;" and "BEGIN;" bracket SQL
+// that must run outside a transaction, such as CREATE INDEX CONCURRENTLY.
+func splitLocalMigration(body string) ([]string, error) {
+	statements := []string{}
+	current := []string{}
+	flush := func() error {
+		statement := strings.TrimSpace(strings.Join(current, "\n"))
+		if statement == "" {
+			return errors.New("has an empty statement")
+		}
+		statements = append(statements, statement)
+		current = current[:0]
+		return nil
+	}
+	for _, line := range strings.Split(body, "\n") {
+		if line == localMigrationSplit {
+			if err := flush(); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		current = append(current, line)
+	}
+	if err := flush(); err != nil {
+		return nil, err
+	}
+	autocommit := false
+	for _, statement := range statements {
+		switch statement {
+		case "COMMIT;":
+			if autocommit {
+				return nil, errors.New("opens a second autocommit scope")
+			}
+			autocommit = true
+		case "BEGIN;":
+			if !autocommit {
+				return nil, errors.New("closes an autocommit scope that is not open")
+			}
+			autocommit = false
+		}
+	}
+	if autocommit {
+		return nil, errors.New("leaves an autocommit scope open")
+	}
+	return statements, nil
+}
+
+// localMigrationStamp is the ledger write that must end each revision. The
+// ledger table keeps its Alembic name so existing databases stay valid.
+func localMigrationStamp(id, previous string) string {
+	if previous == "" {
+		return "INSERT INTO " + localMigrationLedger + " (version_num) VALUES ('" + id + "') RETURNING " + localMigrationLedger + ".version_num;"
+	}
+	return "UPDATE " + localMigrationLedger + " SET version_num='" + id + "' WHERE " + localMigrationLedger + ".version_num = '" + previous + "';"
+}
+
+func sha256Hex(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
 }
 
 func currentLocalMigration(ctx context.Context, conn *pgx.Conn) (string, error) {
@@ -92,9 +199,11 @@ func currentLocalMigration(ctx context.Context, conn *pgx.Conn) (string, error) 
 	return current, rows.Err()
 }
 
-// Match Alembic's transactional DDL and emitted autocommit transitions.
-// An interrupted special operation leaves the previous revision
-// stamped so the original bounded repair/retry runs again.
+// migrateLocal applies every revision after the one recorded in the ledger.
+// Statements between "COMMIT;" and "BEGIN;" run in autocommit; all others run
+// in a transaction that commits at the next autocommit scope or at the end.
+// An interrupted special operation leaves the previous revision stamped so
+// the bounded repair or retry runs again.
 func migrateLocal(ctx context.Context, conn *pgx.Conn) (string, error) {
 	return migrateLocalThrough(ctx, conn, "")
 }
@@ -152,12 +261,16 @@ func migrateLocalThrough(ctx context.Context, conn *pgx.Conn, target string) (st
 		return err
 	}
 	for _, revision := range manifest.Revisions[start:] {
+		// The special handling below (the 0004 chunk loop and the 0027
+		// DROP/CREATE INDEX CONCURRENTLY) is part of those revisions but is
+		// not covered by the manifest digests. Do not change it: deployed
+		// databases have already run it.
 		if revision.Special != "" {
 			if revision.Special == "phantom-chunks" {
 				if err := commit(); err != nil {
 					return "", fmt.Errorf("local migration %s commit rejected", revision.ID)
 				}
-				query, err := localMigrationFiles.ReadFile("local-migrations/phantom-chunks.sql")
+				query, err := localMigrationFiles.ReadFile("local-migrations/" + localMigrationRepair)
 				if err != nil {
 					return "", err
 				}
@@ -210,11 +323,6 @@ func migrateLocalThrough(ctx context.Context, conn *pgx.Conn, target string) (st
 				autocommit = false
 				continue
 			}
-			// The original emitter supplies complete statements, including DO
-			// bodies. Preserve its boundaries without splitting SQL on semicolons.
-			if revision.ID == "0001" {
-				sql = strings.Replace(sql, "CREATE TABLE alembic_version (", "CREATE TABLE IF NOT EXISTS alembic_version (", 1)
-			}
 			if autocommit {
 				if _, err := conn.Exec(ctx, sql); err != nil {
 					return "", fmt.Errorf("local migration %s autocommit SQL rejected", revision.ID)
@@ -230,9 +338,6 @@ func migrateLocalThrough(ctx context.Context, conn *pgx.Conn, target string) (st
 					return "", fmt.Errorf("local migration %s SQL rejected", revision.ID)
 				}
 			}
-		}
-		if autocommit {
-			return "", errors.New("migration emitter left an open autocommit scope")
 		}
 	}
 	if err := commit(); err != nil {

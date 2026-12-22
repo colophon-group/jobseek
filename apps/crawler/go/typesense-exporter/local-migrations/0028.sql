@@ -1,5 +1,3 @@
--- Running upgrade 0027 -> 0028
-
 DO $migration$
 DECLARE
     canonical_id uuid;
@@ -50,5 +48,7 @@ BEGIN
     END IF;
 END
 $migration$;;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0028' WHERE alembic_version.version_num = '0027';

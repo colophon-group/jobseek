@@ -1,5 +1,3 @@
--- Running upgrade 0016 -> 0017
-
 DO $migration$
 BEGIN
     IF to_regclass('public.location') IS NOT NULL
@@ -15,5 +13,7 @@ BEGIN
     END IF;
 END
 $migration$;;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0017' WHERE alembic_version.version_num = '0016';

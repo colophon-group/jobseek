@@ -1,12 +1,18 @@
--- Running upgrade 0033 -> 0034
-
 ALTER TABLE job_board ADD COLUMN tdm_reserved boolean NOT NULL DEFAULT false;
+
+-- split-statement
 
 ALTER TABLE job_board ADD COLUMN tdm_reservation jsonb;
 
+-- split-statement
+
 ALTER TABLE job_posting ADD COLUMN tdm_reserved boolean NOT NULL DEFAULT false;
 
+-- split-statement
+
 ALTER TABLE job_posting ADD COLUMN tdm_reservation jsonb;
+
+-- split-statement
 
 CREATE FUNCTION inherit_board_tdm_reservation() RETURNS trigger
         LANGUAGE plpgsql AS $$
@@ -36,5 +42,7 @@ CREATE FUNCTION inherit_board_tdm_reservation() RETURNS trigger
         CREATE TRIGGER board_propagate_tdm_reservation
         AFTER UPDATE OF tdm_reserved ON job_board
         FOR EACH ROW EXECUTE FUNCTION propagate_board_tdm_reservation();;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0034' WHERE alembic_version.version_num = '0033';

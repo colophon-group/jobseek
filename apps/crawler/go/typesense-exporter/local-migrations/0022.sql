@@ -1,5 +1,3 @@
--- Running upgrade 0021 -> 0022
-
 CREATE TABLE crawler_identity_migration_receipt (
     migration_id TEXT NOT NULL, 
     board_id UUID NOT NULL, 
@@ -12,6 +10,8 @@ CREATE TABLE crawler_identity_migration_receipt (
     CONSTRAINT ck_identity_migration_receipt_counts CHECK (migrated_count >= 0 AND total_count >= 0 AND migrated_count <= total_count), 
     CONSTRAINT fk_identity_migration_receipt_board FOREIGN KEY(board_id) REFERENCES job_board (id) ON DELETE RESTRICT
 );
+
+-- split-statement
 
 CREATE OR REPLACE FUNCTION jobseek_canonicalize_umantis_source_url_v1()
 RETURNS trigger
@@ -41,6 +41,8 @@ CREATE TRIGGER jobseek_canonicalize_umantis_source_url_v1
 BEFORE INSERT OR UPDATE OF source_url ON job_posting
 FOR EACH ROW
 EXECUTE FUNCTION jobseek_canonicalize_umantis_source_url_v1();;
+
+-- split-statement
 
 DO $jobseek$
 BEGIN
@@ -414,5 +416,7 @@ BEGIN
     END IF;
 END
 $verify$;;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0022' WHERE alembic_version.version_num = '0021';
