@@ -171,6 +171,37 @@ sync_release_data "$TEST_ROOT/release" "$TEST_ROLE"
     assert f"-e CRAWLER_DB_ROLE={role}" in calls[0]
 
 
+@pytest.mark.parametrize("failing", ["verify_release_generation", "build_runtime_env"])
+def test_csv_sync_stops_at_a_failed_step_when_the_caller_checks_its_status(
+    tmp_path: Path, failing: str
+) -> None:
+    log = tmp_path / "calls"
+    sync = function("scripts/crawler-csv-sync-host.sh", "sync_release_data", "write_journal")
+    script = (
+        "set -euo pipefail\n"
+        + sync
+        + r"""
+ACTIVE_IMAGE_REF=image; ACTIVE_RELEASE_FORMAT=2; RUNTIME_ENV=""; NAME=""
+verify_release_generation() { :; }
+build_runtime_env() { :; }
+crawler_image_maintenance_backend() { echo native; }
+crawler_image_runtime_backend() { echo go; }
+docker() { echo run >>"$TEST_LOG"; }
+eval "$TEST_FAILING() { return 1; }"
+sync_release_data release || exit 3
+"""
+    )
+    result = subprocess.run(
+        [BASH, "-c", script],
+        env={**os.environ, "TEST_LOG": str(log), "TEST_FAILING": failing},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 3, result.stderr
+    assert not log.exists()
+
+
 @pytest.mark.parametrize("backend", ["native", "legacy"])
 def test_native_recovery_environment_omits_retained_web_credential(
     tmp_path: Path,
