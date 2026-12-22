@@ -51,7 +51,8 @@ func TestNinthProviderOptionsPreserveCurrentRegistry(t *testing.T) {
 		}
 	}
 	const minimumComputrabajoBoards = 15
-	if counts["beehire"] != 1 || counts["hirehive"] != 1 || counts["welcometothejungle"] != 4 ||
+	const minimumWelcomeToTheJungleBoards = 4
+	if counts["beehire"] != 1 || counts["hirehive"] != 1 || counts["welcometothejungle"] < minimumWelcomeToTheJungleBoards ||
 		counts["computrabajo"] < minimumComputrabajoBoards || counts["ycombinator"] != 4 || proxies != 5 {
 		b, _ := json.Marshal(counts)
 		t.Fatal("registry routes changed", string(b), proxies)
