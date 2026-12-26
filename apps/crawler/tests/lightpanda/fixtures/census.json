@@ -1,12 +1,12 @@
 {
   "format": "jobseek.lightpanda.capability-census/v1",
   "input": {
-    "boards_row_count": 8662,
-    "boards_sha256": "72eff87442f0586de52c86c2a376523bf947cec7525ad8698d59444322463ca5",
+    "boards_row_count": 8665,
+    "boards_sha256": "d48c97d530cd19b93d756e04a9201c0b7f7af7537e6ef58b0549a8310ad1adf7",
     "network_access": false,
     "sanitization": "structural-values-only-v1"
   },
-  "manifest_sha256": "5251bb80e5af9baf9ee99e84dde1120100c044b29030bf020614280265734f0d",
+  "manifest_sha256": "d679299adaa85a11c84137cc096d48a8545cfe49f50aa829098b9d4742bf5316",
   "records": [
     {
       "blocker": "pinned_lightpanda_replay_required",
@@ -7673,12 +7673,12 @@
       "compatibility_class": "network_session",
       "config_shape_sha256": "71af8679effa34adf4669829bff2a837eecd1ac6f02252dedf7c0ce91a3314de",
       "crawler_type": "api_sniffer",
-      "digest_sha256": "86abd3c9a146f586092e9a352698ee8e2f8e66e5d62d702ebf09812fab3794c4",
+      "digest_sha256": "2ab519594a3ed04722d5de9e2f779381d9ce1c04ad2a08a43e37def3f93b717e",
       "fixture": "synthetic.network_session.v1",
       "id": "registry.monitor.api_sniffer",
       "profile_kind": "registry",
-      "source_count": 401,
-      "source_refs_sha256": "68b29fa7ff92fef5330366c90867b62d2a2e61b852ec65709306034de358f688",
+      "source_count": 402,
+      "source_refs_sha256": "33638da03417259eaabb347eead95fdc127acfc10e5e6ea04ec9dee2f1224abf",
       "status": "inventory",
       "surface": "monitor"
     },
