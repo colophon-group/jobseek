@@ -1,5 +1,3 @@
--- Running upgrade 0036 -> 0037
-
 -- Failure-associated runtime routing travels with the canonical receipt.
 -- Publish it only with token-guarded Redis settlement, never into an inflight
 -- board snapshot. A completed receipt retains it through process loss/reaping.
@@ -13,5 +11,7 @@ ALTER TABLE public.ordinary_worker_write_fence
             AND learned_egress_host !~ '[[:cntrl:]|]'
         )
     );;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0037' WHERE alembic_version.version_num = '0036';

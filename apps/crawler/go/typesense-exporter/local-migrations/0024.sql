@@ -1,5 +1,3 @@
--- Running upgrade 0023 -> 0024
-
 CREATE OR REPLACE FUNCTION public.jobseek_lightpanda_b0_claim_sequence(
     supplied_claim_token text,
     supplied_routing_epoch bigint
@@ -335,5 +333,7 @@ BEGIN
     WHERE job_posting_id = supplied_job_posting_id;
 END;
 $$;;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0024' WHERE alembic_version.version_num = '0023';

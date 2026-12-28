@@ -1,9 +1,9 @@
-CREATE TABLE alembic_version (
+CREATE TABLE IF NOT EXISTS alembic_version (
     version_num VARCHAR(32) NOT NULL, 
     CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)
 );
 
--- Running upgrade  -> 0001
+-- split-statement
 
 CREATE TABLE IF NOT EXISTS job_board (
             id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -33,7 +33,11 @@ CREATE TABLE IF NOT EXISTS job_board (
             updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
         );
 
+-- split-statement
+
 CREATE INDEX IF NOT EXISTS idx_jb_company ON job_board(company_id);
+
+-- split-statement
 
 CREATE TABLE IF NOT EXISTS job_posting (
             id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -71,13 +75,23 @@ CREATE TABLE IF NOT EXISTS job_posting (
             updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
         );
 
+-- split-statement
+
 CREATE INDEX IF NOT EXISTS idx_jp_company ON job_posting(company_id);
+
+-- split-statement
 
 CREATE INDEX IF NOT EXISTS idx_jp_board ON job_posting(board_id);
 
+-- split-statement
+
 CREATE INDEX IF NOT EXISTS idx_jp_active ON job_posting(is_active) WHERE is_active = true;
 
+-- split-statement
+
 CREATE INDEX IF NOT EXISTS idx_jp_updated ON job_posting(updated_at);
+
+-- split-statement
 
 CREATE TABLE IF NOT EXISTS descriptions (
             posting_id UUID NOT NULL,
@@ -89,14 +103,22 @@ CREATE TABLE IF NOT EXISTS descriptions (
             PRIMARY KEY (posting_id, locale)
         );
 
+-- split-statement
+
 CREATE INDEX IF NOT EXISTS idx_desc_locale ON descriptions(locale);
 
+-- split-statement
+
 CREATE INDEX IF NOT EXISTS idx_desc_not_uploaded ON descriptions(r2_uploaded) WHERE r2_uploaded = false;
+
+-- split-statement
 
 CREATE TABLE IF NOT EXISTS exporter_state (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL,
             updated_at TIMESTAMPTZ DEFAULT now()
         );
+
+-- split-statement
 
 INSERT INTO alembic_version (version_num) VALUES ('0001') RETURNING alembic_version.version_num;

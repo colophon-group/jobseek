@@ -1,5 +1,3 @@
--- Running upgrade 0032 -> 0033
-
 CREATE OR REPLACE FUNCTION public.jobseek_lightpanda_b0_enforce_current_routing_epoch()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -33,5 +31,7 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+
+-- split-statement
 
 UPDATE alembic_version SET version_num='0033' WHERE alembic_version.version_num = '0032';
