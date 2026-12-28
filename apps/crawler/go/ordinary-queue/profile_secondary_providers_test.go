@@ -153,7 +153,7 @@ func TestSecondaryProvidersCurrentRegistryConfigurationCoverage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if scraper == "embedded" {
+			if scraper == "embedded" || scraper == "nextdata" {
 				detail, e = InspectEmbeddedDetail(profileBoardID, config, o.JobURL("123"), Simple)
 			} else {
 				detail, e = InspectJSONLDDetail(profileBoardID, config, o.JobURL("123"), Simple)

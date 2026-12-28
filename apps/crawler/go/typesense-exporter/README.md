@@ -244,6 +244,9 @@ the sync will apply:
   recovers or bootstraps CSV data, opens the maintenance window, stops writers
   or migrates. A refused or failed check removes the snapshot on exit.
 
+The container of the `sync-data` check gets the database URL and its role, and
+no other setting of the release.
+
 The check opens a read-only session (`default_transaction_read_only=on`) and
 counts, in one read-only repeatable-read transaction, the enabled boards the
 sync would disable. It runs no DDL and writes nothing. It logs
@@ -279,6 +282,13 @@ For a push that changes the crawler runtime, the deploy applies the CSVs:
 ```bash
 gh workflow run deploy-crawler-browser.yml -R colophon-group/jobseek --ref main -f allow_board_disables=<count>
 ```
+
+A refused deploy also holds later CSV syncs. `sync-data` publishes only when the
+committed release has the crawler runtime contract of the revision it syncs. If
+the refused push changed that contract, every later `sync-data` run waits up to
+50 minutes and fails with `compatible crawler deployment did not commit before
+timeout`. Nothing retries those runs; a completed deploy of current `main`
+applies the CSVs they carried.
 
 The allowance is a ceiling for that run: the sync proceeds when it would
 disable at most that many boards. Deploy rollbacks and publication recovery
